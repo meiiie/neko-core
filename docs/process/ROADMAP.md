@@ -1,6 +1,6 @@
 # Neko Core roadmap
 
-## Current status (2026-11-23) - v1.9.5 prepared; v1.9.4 published
+## Current status (2026-11-30) - v1.9.6 prepared; v1.9.5 published
 
 Neko Core is a production terminal agent with a stable public CLI, embeddable core, and ACP v1 server.
 The current 1.x platform includes:
@@ -25,12 +25,17 @@ The current 1.x platform includes:
 - resumable, disk-streamed release downloads plus compressed transfer artifacts, with final binary digest and
   embedded-version verification before atomic activation.
 
-**Branch:** `main`. **Current release:** [v1.9.4](https://github.com/meiiie/neko-core/releases/tag/v1.9.4); v1.9.5 is prepared, not published.
-Publication verified: latest points to v1.9.4, with all 17 release assets.
+**Branch:** `main`. **Current release:** [v1.9.5](https://github.com/meiiie/neko-core/releases/tag/v1.9.5); v1.9.6 is prepared, not published.
+Publication verified: latest points to v1.9.5, with all 17 release assets.
 
-The v1.9.5 candidate releases ACP task writer locks on clean signal shutdown and
-drops the hidden current-fact verification turn from tool-free answers.
-Publication remains pending. See [candidate record](RELEASE-1.9.5.md).
+The v1.9.6 candidate removes the redundant verification turn after successful
+native file edits, preserves credentials during provider profile migration and
+isolates user credentials from trusted project endpoint overrides.
+See [candidate record](RELEASE-1.9.6.md).
+
+The v1.9.5 release fixes ACP task writer lock cleanup on clean signal shutdown
+and drops the hidden current-fact verification turn from tool-free answers.
+See [candidate record](RELEASE-1.9.5.md).
 
 The v1.9.4 release skips unnecessary pre-finish verification on tool-free
 turns, recovers abandoned cross-PID-namespace session leases and fixes ACP

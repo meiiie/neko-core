@@ -6,11 +6,18 @@ All notable changes to Neko Core are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.9.6] - 2026-11-30
+
 ### Fixed
 
 - Accept successful native file edits as authoritative file-content evidence instead of
   adding a hidden model turn to re-read the same file. Independent outcome checks for
   other mutations and stale-validator checks still apply.
+- Keep credentials and request settings paired with their provider endpoint when
+  migrating legacy connections into profiles or switching between them.
+- Do not forward user profile credentials when a trusted project points to a
+  different provider endpoint. Credentials explicitly configured by the trusted
+  project can still be used.
 
 ## [1.9.5] - 2026-11-23
 

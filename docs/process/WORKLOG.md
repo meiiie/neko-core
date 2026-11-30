@@ -1,5 +1,23 @@
 # Neko Core work log
 
+## 2026-11-30 - v1.9.6 release preparation
+
+Prepared from main `6e54856b2d7921316b141711c60d0f199d260a07`. Scope since
+v1.9.5 is #113 (accept native edit evidence without a hidden re-read turn),
+#114 (preserve the endpoint and credentials as a pair during profile
+migration and switching) and #115 (isolate user profile credentials from
+trusted project endpoint overrides). See [candidate record](RELEASE-1.9.6.md).
+
+Linux candidate verification with Bun `1.4.0+34cbb9a40` and Node `22.23.5`:
+typecheck and lint exit 0; full suite 2,274 pass, 40 skip, 0 fail, 26,934
+assertions across 227 files. Doctor and policy exit 0 with local configuration
+warnings; the policy verdict is WARN. The compiled render, real-PTY input,
+ACP v1 (`neko-core 1.9.6`), both renderers' startup/exit lifecycle and
+startup-input probes passed. Gitleaks `8.30.1` redacted history and release-diff
+scans found no leaks using the repository configuration. Windows-only ConPTY
+ghost/typing checks were not run on Linux. No runtime behavior or tests changed
+during release preparation.
+
 ## 2026-11-23 - v1.9.5 release preparation
 
 Prepared from main `8f5044123aa9a73823239be11c439bc42d6768e1`. Scope since
