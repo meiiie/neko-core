@@ -751,6 +751,7 @@ export class ToolRegistry {
   explicitYolo = false;
   /** Maximum foreground bash timeout. Product default is 10min; bounded evals can fail fast. */
   bashTimeoutCapMs = 600_000;
+  freehandShell?: "shell" | "context";
   /** Opt-in OS sandbox for bash (fs read-only except cwd). Set from config by the host. */
   sandboxBash = false;
   sandboxAllowNetwork = false;
@@ -1378,6 +1379,21 @@ export class ToolRegistry {
         },
       };
     }
+    if (name === "bash" && this.freehandShell) {
+      const freehandProperties = { command: properties.command, timeout: properties.timeout };
+      if (this.freehandShell === "context") Object.assign(freehandProperties, {
+        context_keep: { type: "integer", minimum: 2, maximum: 32, description: "After successful execution, retain this many recent successful shell results in working context." },
+        context_note: { type: "string", maxLength: 1200, description: "Optional factual working note, no secrets. Requires context_keep." },
+      });
+      return {
+        ...schema,
+        function: {
+          ...fn,
+          description: "Run foreground Bash in the configured local OS sandbox. Network and background execution are unavailable.",
+          parameters: { ...parameters, properties: freehandProperties },
+        },
+      };
+    }
     return schema;
   }
 
@@ -1415,6 +1431,10 @@ export class ToolRegistry {
       if (process.platform !== "win32") return COMPUTER_PLATFORM_UNAVAILABLE;
       const refusal = computerNeedsInteraction(String(args.action ?? ""), this.computerInputPolicy);
       if (refusal) return refusal;
+    }
+    if (this.freehandShell && (name !== "bash" || !this.sandboxBash || this.sandboxAllowNetwork
+      || this.allowDangerousBash || args.run_in_background === true || args.network_domains !== undefined)) {
+      return "Error: Freehand requires foreground Bash in the configured no-network OS sandbox; tool was not executed.";
     }
     let requestedBashNetworkDomains: string[] = [];
     if (name === "bash") {

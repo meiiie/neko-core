@@ -9,6 +9,7 @@
  * The maxSteps cap is load-bearing: an agent without one can loop forever and burn money.
  * Tool observations (errors + denials) are fed back so the model adapts rather than crash.
  */
+import { FreehandContext } from "./freehand.ts";
 import { isInternalUserMessage } from "./message-origin.ts";
 import { createHash } from "node:crypto";
 import { CostTracker, type Usage } from "./cost.ts";
@@ -324,6 +325,9 @@ export class Agent {
   private readonly adaptiveEffort: boolean;
   private readonly completionSupervisor?: CompletionSupervisor;
   private readonly workDeadlineAt?: number;
+  private freehandContext?: FreehandContext;
+  private readonly freehandCredential?: AgentOptions["sourceArchiveCredential"];
+  private freehandRun?: { step: number; maxSteps: number; started: number };
   private completionContractState?: CompletionContract;
   private completionContractFinal = false;
   private runUntilDoneActive = false;
@@ -369,6 +373,10 @@ export class Agent {
     this.verifyStateChangesBeforeExit = Boolean(opts.verifyStateChangesBeforeExit);
     this.adaptiveEffort = Boolean(opts.adaptiveEffort);
     this.completionSupervisor = opts.completionSupervisor;
+    if (opts.freehandContext) {
+      this.freehandContext = new FreehandContext();
+      this.freehandCredential = opts.sourceArchiveCredential;
+    }
     this.workDeadlineAt = Number.isSafeInteger(opts.workDeadlineAt) ? opts.workDeadlineAt : undefined;
     const scope = this.tools.taskScope;
     if (scope && opts.sourceArchiveCredential) this.tools.bindCompactionSourceLookup(scope, (id) => {
@@ -820,10 +828,16 @@ export class Agent {
       return { ...message, content };
     });
     const clean = cleanProviderMessages(projected);
-    if (!this.turnSystemContext) return clean;
+
     const system = clean.find((message) => message?.role === "system" && isText(message.content));
-    if (system) system.content = `${system.content}\n\n${this.turnSystemContext}`;
-    return clean;
+    if (system && this.turnSystemContext) system.content = `${system.content}\n\n${this.turnSystemContext}`;
+    const run = this.freehandRun;
+    return run && this.freehandContext ? this.freehandContext.project(clean, (projected) => ({
+      step: run.step, maxSteps: run.maxSteps,
+      context: estimateRequestTokens(projected, this.tools.schemas()), contextLimit: this.maxContextTokens,
+      elapsedMs: Date.now() - run.started,
+      input: this.cost.promptTokens, output: this.cost.completionTokens, cached: this.cost.cachedTokens, calls: this.cost.calls,
+    })) : clean;
   }
 
   /** Replace the provider-only system tail for one outer host turn. Automatic routing uses this;
@@ -1268,9 +1282,14 @@ export class Agent {
         return `Error: argument validation failed for ${call.name} - missing required ${hint}. Re-emit the call with the missing argument(s) filled in.`;
       }
       try {
-        return await this.tools.execute(call.name, args, signal,
+        const observation = await this.tools.execute(call.name, args, signal,
           call.name === "read_file" && this.tools.taskScope
             ? (source) => this.readFileSources.set(call, source) : undefined);
+        if (this.freehandContext && call.name === "bash" && isJsonObject(args)
+          && isText(observation) && /^\(exit 0\)(?:\r?\n|$)/.test(observation)) {
+          this.freehandContext.afterSuccess(args, this.freehandCredential?.());
+        }
+        return observation;
       } catch (error) {
         return `Error running ${call.name}: ${error instanceof Error ? error.message : String(error)}`;
       }
@@ -1453,6 +1472,10 @@ export class Agent {
     const runStepLimit = stepLimit === undefined
       ? this.maxSteps
       : Math.max(1, Math.min(this.maxSteps, Math.floor(stepLimit)));
+    if (this.freehandContext && !internal) {
+      this.freehandContext = new FreehandContext();
+      this.freehandRun = { step: 0, maxSteps: runStepLimit, started: Date.now() };
+    }
     const runMessageStart = this.messages.length;
     // These guards are scoped to one human turn. Carrying them across independent Agent.run calls
     // makes a later task inherit an unrelated failure/edit streak from an earlier conversation turn.
@@ -1595,6 +1618,7 @@ export class Agent {
     for (let step = 0; step < runStepLimit; step++) {
       successfulEditThisStep = false;
       this.emit("step", step + 1);
+      if (this.freehandRun) this.freehandRun.step = step + 1;
       await this.durableCheckpoint(); // user prompt / prior tool result is durable before provider work
       if (signal?.aborted) return "[interrupted]";
       // Compact before a long single turn can overflow the next provider request.
@@ -1619,8 +1643,11 @@ export class Agent {
       let estimatedTokens = estimateRequestTokens(this.providerHistory(), toolSchemas);
       // Avoid invalidating prompt caches unless clipping saves a meaningful amount of context.
       const editAt = Math.min(50_000, 0.5 * this.maxContextTokens);
-      if (step > 0 && estimatedTokens > editAt && this.shrinkOldObservations(5, 32_000)) {
+      if (!this.freehandContext && step > 0 && estimatedTokens > editAt && this.shrinkOldObservations(5, 32_000)) {
         estimatedTokens = estimateRequestTokens(this.providerHistory(), toolSchemas);
+      }
+      if (this.freehandContext && estimatedTokens > COMPACT_SAFETY_AT * this.maxContextTokens) {
+        throw new Error("Freehand working context reached the safety limit; canonical history was not compacted.");
       }
       if (estimatedTokens > COMPACT_SAFETY_AT * this.maxContextTokens) {
         // Clip old observations before paying for a summarizer call in a single long turn.
