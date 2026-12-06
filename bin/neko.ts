@@ -87,6 +87,8 @@ interface Args {
   loop: boolean;
   once: boolean;
   noTools?: boolean;
+  freehandPrompt?: boolean;
+  freehandMode?: "shell" | "context";
   version: boolean;
   help: boolean;
   doctor: boolean;
@@ -122,6 +124,9 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--loop") args.loop = true;
     else if (a === "--once" || a === "--no-loop") args.once = true;
     else if (a === "--no-tools") args.noTools = true;
+    else if (a === "--freehand-prompt") args.freehandPrompt = true;
+    else if (a === "--freehand-shell") args.freehandMode = "shell";
+    else if (a === "--freehand") args.freehandMode = "context";
     else if (a === "--trials") args.trials = Number(argv[++i]) || 1;
     else if (a === "--max-steps") args.maxSteps = Number(argv[++i]) || undefined;
     else if (a === "--call-budget") args.callBudget = Number(argv[++i]);
@@ -231,6 +236,8 @@ async function buildAgent(
   yolo: boolean,
   onDelta?: (t: string, kind?: "content" | "reasoning" | "tool") => void,
   noTools = false,
+  freehandPrompt = false,
+  freehandMode?: Args["freehandMode"],
 ): Promise<{ agent: Agent; registry: ToolRegistry; close: () => Promise<void> }> {
   return buildAgentRuntime(cfg, {
     root: process.cwd(),
@@ -238,6 +245,8 @@ async function buildAgent(
     yolo,
     approval: promptApprove,
     noTools,
+    freehandPrompt,
+    freehandMode,
     onEvent: printEvent,
     onDelta,
   });
@@ -309,6 +318,9 @@ Options:
   --task <id>        (bench campaign) select one task; repeat for a bounded subset
   --task-session <id> (run) use the active task in an explicit opt-in session
   --context-memory     opt into structured context for scoped task sessions (schema 3)
+  --freehand-prompt  (run) experimental short base prompt; fresh runs only, same permissions and tools
+  --freehand-shell   (run) experimental A1+A2: short prompt and foreground sandboxed Bash only
+  --freehand         (run) experimental A1+A2+A3 adaptation: Bash plus model-curated working context
   --no-tools         (run) expose no tools; a pure text completion (e.g. a judgment/review pass)
   --image <path>     (run) attach an image (repeatable); perception mode, no tools. Use a vision profile,
                      e.g. neko run --profile nvidia --image pkg.jpg "what is this?"
@@ -1227,6 +1239,15 @@ function loadImageDataUrl(path: string): string {
 }
 
 async function cmdRun(args: Args): Promise<number> {
+  if (args.freehandMode && (args.taskSessionId !== undefined || args.yolo || args.loop
+    || args.freehandPrompt || args.noTools || args.images?.length)) {
+    console.error("neko: error: --freehand/--freehand-shell require a fresh, text-only one-shot run without --loop, --yolo, --no-tools, --freehand-prompt or --task-session");
+    return 2;
+  }
+  if (args.freehandPrompt && args.taskSessionId !== undefined) {
+    console.error("neko: error: --freehand-prompt requires a fresh run without --task-session");
+    return 2;
+  }
   if (args.taskSessionId !== undefined && !/^[a-f0-9]{32}$/.test(args.taskSessionId)) {
     console.error("neko: error: --task-session needs an exact task session id");
     return 2;
@@ -1240,6 +1261,11 @@ async function cmdRun(args: Args): Promise<number> {
   const originalImageCount = args.images?.length ?? 0;
   let streamed = 0;
   const cfg = load(args);
+  if (args.freehandMode && (!cfg.sandbox || cfg.sandboxNetwork || cfg.allowDangerousBash
+    || !["anthropic", "openai_compat"].includes(cfg.provider))) {
+    console.error("neko: error: Freehand needs sandbox:true, sandbox_network:false, allow_dangerous_bash:false and an Anthropic/OpenAI-compatible tool provider.");
+    return 2;
+  }
   const onDelta = (t: string, kind?: "content" | "reasoning" | "tool") => {
     if (kind === "reasoning" || kind === "tool") return; // CLI prints only the final content
     streamed += t.length;
@@ -1298,10 +1324,10 @@ async function cmdRun(args: Args): Promise<number> {
         };
       },
     })).active.runtime
-    : await buildAgent(cfg, args.yolo, onDelta, !!args.noTools);
+    : await buildAgent(cfg, args.yolo, onDelta, !!args.noTools, !!args.freehandPrompt, args.freehandMode);
   const { agent, registry } = runtime;
   const dreamSessionId = args.taskSessionId ?? newSessionId();
-  bindAutomaticDream({ cfg, registry, sessionId: dreamSessionId });
+  if (!args.freehandMode) bindAutomaticDream({ cfg, registry, sessionId: dreamSessionId });
   let lease: ReturnType<ToolRegistry["enterTurn"]>;
   try {
     const plan = planTurnCapabilities({
@@ -1366,7 +1392,7 @@ async function cmdRun(args: Args): Promise<number> {
     // Perception endpoints reject tool schemas. This is decided after the optional caption bridge,
     // without weakening the conservative full capability plan derived from the original envelope.
     registry.noTools = images.length > 0 || !!args.noTools;
-    if (!taskSession) applySkillPolicyForTurn(registry, originalInstruction, registry.root, cfg.resolvedHome);
+    if (!taskSession && !args.freehandMode) applySkillPolicyForTurn(registry, originalInstruction, registry.root, cfg.resolvedHome);
     // Non-interactive: every approval prompt auto-denies (no human to answer). Explicit --yolo has
     // no approval prompts; hard refusals remain refusals rather than becoming approval requests.
     const headlessApprovals = !process.stdin.isTTY && !registry.noTools && !args.yolo;
@@ -1393,7 +1419,7 @@ async function cmdRun(args: Args): Promise<number> {
     // Images go single-shot (Agent.run carries them; runUntilDone doesn't).
     // exitWhenIdle: once the implementer is done with no pending tools/todos and verification is ok,
     // stop like --once so headless evals cannot hang in another closed-loop/supervisor review call.
-    const useLoop = !args.once && (args.loop || cfg.autoLoop) && images.length === 0;
+    const useLoop = !args.freehandMode && !args.once && (args.loop || cfg.autoLoop) && images.length === 0;
     const answer = useLoop
       ? await agent.runUntilDone(instruction, { exitWhenIdle: true })
       : await agent.runResilient(instruction, { images: images.length ? images : undefined });
@@ -1401,7 +1427,7 @@ async function cmdRun(args: Args): Promise<number> {
     if (streamed === 0 && answer.trim()) console.log(terminalSafeText(answer, { preserveLineBreaks: true })); // synthetic/non-streamed result
     if (agent.completionStatus.ok) {
       taskSession?.checkpoint();
-      await runAutomaticDream({ cfg, registry, agent, sessionId: dreamSessionId,
+      if (!args.freehandMode) await runAutomaticDream({ cfg, registry, agent, sessionId: dreamSessionId,
         taskInput: taskSession ? () => taskSession!.dreamInput() : undefined,
         notify: message => writeTerminalSafe(process.stderr, message) });
     }
@@ -1698,6 +1724,10 @@ async function main(): Promise<number> {
   if (args.help || cmd === "help") {
     console.log(HELP);
     return 0;
+  }
+  if ((args.freehandPrompt || args.freehandMode) && (cmd !== "run" || args.doctor)) {
+    console.error("neko: error: Freehand flags are only supported by neko run");
+    return 2;
   }
   if (args.doctor) return cmdDoctor(args);
   // Activation: bare `neko` (or `neko core`; legacy `neko code`) starts the interactive session.

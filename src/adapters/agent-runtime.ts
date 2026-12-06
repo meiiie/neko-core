@@ -1,5 +1,7 @@
 /** Shared production Agent composition for non-TUI hosts (CLI run, ACP, and future clients). */
 import { Agent, DEFAULT_SYSTEM_PROMPT } from "../core/agent.ts";
+import { FREEHAND_CONTEXT_GUIDE, type FreehandMode } from "../core/freehand.ts";
+import { FREEHAND_SYSTEM_PROMPT } from "../core/agent-constants.ts";
 import type { ComputerToolPort, DeltaHook, McpTools } from "../core/ports.ts";
 import { ToolRegistry, type ApprovalGate } from "../core/tool-runtime.ts";
 import type { TaskScope } from "../core/task-scope.ts";
@@ -31,6 +33,9 @@ export interface BuildAgentRuntimeOptions {
   yolo?: boolean;
   approval: ApprovalGate;
   noTools?: boolean;
+  /** Opt-in base prompt ablation for a new, unscoped CLI run. */
+  freehandPrompt?: boolean;
+  freehandMode?: FreehandMode;
   onDelta?: DeltaHook;
   onEvent?: (kind: string, data: any) => void;
   onCheckpoint?: () => void | Promise<void>;
@@ -48,6 +53,12 @@ export async function buildAgentRuntime(
   cfg: NekoConfig,
   options: BuildAgentRuntimeOptions,
 ): Promise<AgentRuntime> {
+  const freehandMode = options.freehandMode;
+  if (freehandMode && (options.taskScope || options.hostProfile || options.yolo || options.noTools
+    || !cfg.sandbox || cfg.sandboxNetwork || cfg.allowDangerousBash
+    || !["anthropic", "openai_compat"].includes(cfg.provider))) {
+    throw new Error("Freehand shell mode needs an unscoped local run, an Anthropic/OpenAI-compatible tool provider and sandbox:true without network, host-daemon, or yolo access.");
+  }
   if (!options.taskScope) ensureNekoHome(cfg.resolvedHome);
   if (options.hostProfile) {
     if (!options.hostTools) throw new Error("host profile requires an in-band host MCP connection");
@@ -91,14 +102,14 @@ export async function buildAgentRuntime(
       },
     };
   }
-  const servers = { ...cfg.mcpServers, ...(options.mcpServers ?? {}) };
+  const servers = freehandMode ? {} : { ...cfg.mcpServers, ...(options.mcpServers ?? {}) };
   const hub = await buildMcpHub(
     servers,
     { allow: cfg.mcpAllow, deny: cfg.mcpDeny },
     cfg.mcpLazy,
     cfg.childSecretEnvNames,
   );
-  const browserBridge = startManagedBrowserBridge({ extensionIds: cfg.browserExtensionIds });
+  const browserBridge = freehandMode ? undefined : startManagedBrowserBridge({ extensionIds: cfg.browserExtensionIds });
   const baseRegistry = new ToolRegistry(options.root, options.mode ?? cfg.mode, options.approval, hub);
   if (options.computer === false) baseRegistry.disabled.add("computer");
   else if (options.computer) baseRegistry.computerPort = options.computer;
@@ -108,6 +119,12 @@ export async function buildAgentRuntime(
     cfg,
     { noTools: options.noTools },
   );
+  if (freehandMode) {
+    registry.allowOnlyTools(["bash"]);
+    registry.allowBackgroundBash = false;
+    registry.additionalWriteRoots = [];
+    registry.freehandShell = freehandMode;
+  }
   if (options.taskScope) registry.bindTaskScope(options.taskScope);
 
   registry.subagent = async (prompt, type, signal) => {
@@ -196,7 +213,9 @@ export async function buildAgentRuntime(
     maxSteps: cfg.maxSteps,
     maxContextTokens: cfg.contextWindow,
     sourceArchiveCredential: () => cfg.apiKey,
-    systemPrompt: DEFAULT_SYSTEM_PROMPT,
+    systemPrompt: (options.freehandPrompt || freehandMode) && !options.taskScope
+      ? FREEHAND_SYSTEM_PROMPT + (freehandMode === "context" ? "\n\n" + FREEHAND_CONTEXT_GUIDE : "") : DEFAULT_SYSTEM_PROMPT,
+    freehandContext: freehandMode === "context",
     dynamicContext: () => productionTurnContext(registry, {
       model: cfg.model,
       provider: cfg.provider,
