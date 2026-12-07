@@ -1,4 +1,5 @@
 import { pstackTurnGuidance, type PstackRoute } from "./plugins/pstack.ts";
+import { pstackSupports, requestedPstackSkill } from "./plugins/pstack-skills.ts";
 import { automaticDreamRecall } from "./automatic-dream.ts";
 /** Turn-scoped model context. Catalog text is coupled to the exact executable tool surface so a
  * narrowed turn never advertises an action the registry will reject. */
@@ -136,9 +137,21 @@ export function matchedTurnContext(
   if (numerical) blocks.push(numerical);
   // Only entry points carrying raw human intent opt in. Background, model/delegated
   // text, incompatible hosts and exact-file turns keep their existing behavior.
-  const pstack = plugins?.pstack && !registry.noTools && registry.turnPolicyDescriptor()?.name !== "exact-file-edit"
-    ? pstackTurnGuidance(rawText) : undefined;
-  if (pstack) blocks.push(pstack.text);
+  const usePstack = plugins?.pstack && !registry.noTools && registry.turnPolicyDescriptor()?.name !== "exact-file-edit";
+  const skillName = usePstack && registry.isToolAvailable("skill") ? requestedPstackSkill(rawText) : undefined;
+  const requested = skillName ? registry.loadSkill?.(skillName) : undefined;
+  if (requested && skillName) {
+    blocks.push(`# Skill: ${skillName}\n${requested.body}`);
+    skills.push(skillName);
+  }
+  const pstack = usePstack && !requested ? pstackTurnGuidance(rawText) : undefined;
+  if (pstack) {
+    blocks.push(pstack.text);
+    const companion = pstackSupports[pstack.route];
+    if (companion !== pstack.route && registry.isToolAvailable("skill") && registry.loadSkill) {
+      blocks.push(`For a material gap only, Neko can load pstack/${companion} via the existing skill tool. Skip it if the workflow already suffices.`);
+    }
+  }
   const failureTrace = failureTracePracticeGuidance(rawText);
   if (failureTrace) blocks.push(failureTrace);
   const vietnam = vietnamSovereigntyContext(rawText);

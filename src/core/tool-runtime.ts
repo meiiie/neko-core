@@ -1309,7 +1309,7 @@ export class ToolRegistry {
     if (!s) return `(no skill '${name}' in Neko's catalog - do not search for or read a provider-native skill path; continue with the available Neko tools or report the missing capability)`;
     const files = s.dir
       ? `(skill files dir: ${s.dir} - run any bundled scripts from here by absolute path)`
-      : "(project skill is prompt-only; do not execute files from its live project directory)";
+      : "(prompt-only skill; no executable path is exposed)";
     return `# Skill: ${name}\n${files}\n${s.body}`;
   }
 

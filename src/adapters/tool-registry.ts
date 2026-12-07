@@ -1,4 +1,5 @@
 /** Shared ToolRegistry composition for CLI, TUI, and depth-one subagents. */
+import { pstackSkill } from "./plugins/pstack-skills.ts";
 import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { platform } from "node:os";
 import { resolve } from "node:path";
@@ -251,6 +252,10 @@ export function configureToolRegistry(registry: ToolRegistry, cfg: NekoConfig, o
   registry.computerInputPolicy = cfg.computerUseInputPolicy;
   registry.web = webPort;
   registry.loadSkill = (name) => {
+    if (name.startsWith("pstack/")) {
+      const body = cfg.pstackEnabled ? pstackSkill(name) : null;
+      return body ? { body, dir: "" } : null;
+    }
     const skill = loadSkill(name, registry.root, cfg.resolvedHome);
     return skill ? { body: skill.body, dir: skill.dir } : null;
   };

@@ -50,6 +50,7 @@ import { buildAgentRuntime } from "../src/adapters/agent-runtime.ts";
 import type { AgentRuntime } from "../src/adapters/agent-runtime.ts";
 import { createTaskSession, importTaskSessionV1, inspectTaskSession, loadTaskSession, taskSessionConfigId, taskSessionContextMode, type TaskRuntimeInput, type TaskSessionCoordinator, type TaskSessionRuntime } from "../src/adapters/task-session.ts";
 import { PSTACK_MANIFEST } from "../src/adapters/plugins/pstack.ts";
+import { pstackSkill, pstackSkillIds } from "../src/adapters/plugins/pstack-skills.ts";
 import { matchedTurnContext } from "../src/adapters/turn-context.ts";
 import { planTurnCapabilities } from "../src/adapters/turn-capabilities.ts";
 import {
@@ -1055,8 +1056,22 @@ async function cmdOfficeSupport(action: string): Promise<number> {
 
 function cmdPlugins(args: Args): number {
   const m = PSTACK_MANIFEST;
-  const status = load(args).pstackEnabled ? "enabled (automatic on matching human turns)" : "disabled";
-  console.log(`pstack ${m.version} [built-in, ${status}] — ${m.playbooks.length} native playbook routes, ${m.skillCatalog.length} upstream skills indexed.\n${m.upstreamUrl}`);
+  const enabled = load(args).pstackEnabled;
+  const [plugin, action, id] = args.positionals;
+  if (plugin === "pstack" && action === "list" && !id) {
+    console.log(pstackSkillIds().map(name => `pstack/${name}`).join("\n"));
+    return 0;
+  }
+  if (plugin === "pstack" && action === "skill" && id) {
+    const body = pstackSkill(id);
+    if (body) { console.log(body); return 0; }
+  }
+  if (plugin) {
+    console.error("usage: neko plugins [pstack list | pstack skill <name>]");
+    return 2;
+  }
+  const status = enabled ? "enabled (automatic on matching human turns)" : "disabled";
+  console.log(`pstack ${m.version} [built-in, ${status}] — ${m.playbooks.length} native playbook routes, ${pstackSkillIds().length} prompt-only skills.\n${m.upstreamUrl}`);
   return 0;
 }
 
