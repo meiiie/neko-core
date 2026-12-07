@@ -1,3 +1,4 @@
+import { REFRAME_TURN_GUIDE } from "./reframe.ts";
 import { automaticDreamRecall } from "./automatic-dream.ts";
 /** Turn-scoped model context. Catalog text is coupled to the exact executable tool surface so a
  * narrowed turn never advertises an action the registry will reject. */
@@ -115,6 +116,10 @@ export function matchedTurnContext(
   home: string,
   skillLimit = 3,
 ): MatchedTurnContext {
+  if (registry.turnPolicyDescriptor()?.name === "reframe") return {
+    text: [REFRAME_TURN_GUIDE, vietnamSovereigntyContext(rawText)].filter(Boolean).join("\n\n"),
+    skills: [],
+  };
   const effectiveHome = contextHome(registry, home);
   const blocks: string[] = [];
   const skills: string[] = [];

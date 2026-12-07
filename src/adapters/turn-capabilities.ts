@@ -2,6 +2,7 @@
  * trusted user/built-in routing metadata; prompt/context/tool output never grants capabilities. */
 import { lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { isReframeRequest, REFRAME_TOOL_NAMES } from "./reframe.ts";
 
 import {
   explicitProjectSkillRequest,
@@ -27,7 +28,7 @@ export interface TurnCapabilityInput {
 }
 
 export interface TurnCapabilityPlan {
-  profile: "full" | "exact-file-edit";
+  profile: "full" | "exact-file-edit" | "reframe";
   /** Undefined means the configured/role-restricted registry surface; a list only subtracts. */
   allowedTools?: readonly string[];
   allowBackgroundBash: boolean;
@@ -81,6 +82,11 @@ export function planTurnCapabilities(input: TurnCapabilityInput): TurnCapability
   if (input.source !== "user" && input.source !== "delegated") {
     return FULL("controller or unknown text is not user capability authority");
   }
+  // This operator command only subtracts capabilities, including when attachments are present.
+  if (input.source === "user" && isReframeRequest(raw)) return {
+    profile: "reframe", allowedTools: REFRAME_TOOL_NAMES, allowBackgroundBash: false,
+    reason: "explicit read-only design coaching",
+  };
   if (input.imageCount !== 0 || input.attachmentCount !== 0) {
     return FULL("attachments require the configured capability surface");
   }

@@ -109,6 +109,7 @@ export const SLASH: { name: string; desc: string }[] = [
   { name: "/title", desc: "name this session + pin the terminal tab title (/title <name>)" },
   { name: "/goal", desc: "set an ongoing goal (/goal <text>)" },
   { name: "/loop", desc: "run a task N times (/loop <n> <task>)" },
+  { name: "/reframe", desc: "turn a vague idea into a precise brief (read only)" },
   { name: "/auto", desc: "closed loop: work + self-review until done (/auto <goal>)" },
   { name: "/contract", desc: "show the active completion contract and independent verdict" },
   { name: "/sessions", desc: "list saved sessions here" },

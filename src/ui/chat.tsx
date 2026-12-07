@@ -100,6 +100,7 @@ import { wakeRecap } from "../core/living-memory.ts";
 import { WEB_EXTRACT_PROMPT } from "../adapters/web.ts";
 import { configureToolRegistry, inheritToolRegistrySettings, restrictToolRegistryForSubagent } from "../adapters/tool-registry.ts";
 import { matchedTurnContext, productionTurnContext, subagentTurnContext } from "../adapters/turn-context.ts";
+import { isReframeRequest } from "../adapters/reframe.ts";
 import { planTurnCapabilities } from "../adapters/turn-capabilities.ts";
 import {
   contentToText,
@@ -2868,7 +2869,8 @@ export function ChatApp({ contextMemory, profile, yolo, resume, resumedSession, 
     }
     // /auto <goal>: closed-loop — work + self-review until done (bounded). Runs as a busy turn.
     const loopGoal = /^\/auto\s+([\s\S]+)/.exec(text)?.[1]?.trim() || null;
-    if (text.startsWith("/") && !loopGoal) {
+    const reframe = isReframeRequest(text) || Boolean(loopGoal && isReframeRequest(loopGoal));
+    if (text.startsWith("/") && !loopGoal && !reframe) {
       if (/^\/support(?:\s|$)/.test(text) && voiceRef.current) await stopVoice("support management", true);
       // Bare /browser is a state-aware entry point: ready means status, a connected extension means
       // wait for the explicit tab attachment, and every earlier state opens the one-time setup. The user
@@ -2974,7 +2976,7 @@ export function ChatApp({ contextMemory, profile, yolo, resume, resumedSession, 
 
     const bypassBrowserSetup = browserRequestBypassRef.current === text;
     if (bypassBrowserSetup) browserRequestBypassRef.current = null;
-    else if (!voiceTurnRef.current && !cfg.mcpServers.browser && setupBrowser && isInteractiveBrowserRequest(text)) {
+    else if (!reframe && !voiceTurnRef.current && !cfg.mcpServers.browser && setupBrowser && isInteractiveBrowserRequest(text)) {
       const status = readBrowserBridgeStatus();
       if (!status?.online || !status.attached) {
         offerBrowserSetup(text);
@@ -2984,7 +2986,7 @@ export function ChatApp({ contextMemory, profile, yolo, resume, resumedSession, 
 
     const officeBypass = officeRequestBypassRef.current?.text === text ? officeRequestBypassRef.current : null;
     if (officeBypass) officeRequestBypassRef.current = null;
-    else if (!voiceTurnRef.current && matchesSkill("office-artifacts", loopGoal ?? text)) {
+    else if (!reframe && !voiceTurnRef.current && matchesSkill("office-artifacts", loopGoal ?? text)) {
       const status = officeSupportStatus();
       if (status.state !== "ready") {
         // After a failed install this session, don't nag - proceed WITHOUT the pack (the model uses
@@ -3088,7 +3090,7 @@ export function ChatApp({ contextMemory, profile, yolo, resume, resumedSession, 
         }
       }
 
-      applySkillPolicyForTurn(registryRef.current!, skillInstruction, registryRef.current!.root, cfg.resolvedHome);
+      if (!reframe) applySkillPolicyForTurn(registryRef.current!, skillInstruction, registryRef.current!.root, cfg.resolvedHome);
       const matched = matchedTurnContext(skillInstruction, registryRef.current!, cfg.resolvedHome);
       agentRef.current!.setTurnSystemContext(matched.text);
       for (const name of matched.skills) addLine("info", `skill: ${name}`);
@@ -3101,8 +3103,8 @@ export function ChatApp({ contextMemory, profile, yolo, resume, resumedSession, 
         [...agentRef.current!.messages, ...estimatedUser],
         registryRef.current!.schemas(),
       );
-      bindAutomaticDream({ cfg, registry: registryRef.current!, sessionId: sessionIdRef.current });
-      const result = loopGoal
+      if (!reframe) bindAutomaticDream({ cfg, registry: registryRef.current!, sessionId: sessionIdRef.current });
+      const result = loopGoal && !reframe
         ? await agentRef.current!.runUntilDone(loopGoal, { signal: controller.signal })
         : await agentRef.current!.runResilient(toSend, {
             signal: controller.signal,
@@ -3156,7 +3158,7 @@ export function ChatApp({ contextMemory, profile, yolo, resume, resumedSession, 
         await runCompaction("auto");
       }
       turnCompleted = result !== "[interrupted]" && agentRef.current!.completionStatus.ok;
-      if (turnCompleted && !internal && (!provider || automaticDreamProvider)) {
+      if (turnCompleted && !internal && !reframe && (!provider || automaticDreamProvider)) {
         await persist();
         const dreamRegistry = registryRef.current!;
         const dreamSession = sessionIdRef.current;

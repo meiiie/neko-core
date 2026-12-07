@@ -1421,8 +1421,10 @@ export function createNekoAcpAgent(options: AcpRuntimeFactoryOptions = {}): acp.
           bashPolicy: plan.bashPolicy,
           reason: plan.reason,
         });
-        applySkillPolicyForTurn(runtime.registry, input.text, runtime.registry.root, runtime.config.resolvedHome);
-        await session.computer?.prepareTurn(pending.signal);
+        if (plan.profile !== "reframe") {
+          applySkillPolicyForTurn(runtime.registry, input.text, runtime.registry.root, runtime.config.resolvedHome);
+          await session.computer?.prepareTurn(pending.signal);
+        }
         runtime.agent.setTurnSystemContext(matchedTurnContext(
           input.text,
           runtime.registry,
@@ -1435,7 +1437,8 @@ export function createNekoAcpAgent(options: AcpRuntimeFactoryOptions = {}): acp.
         activeToolCallIds: [],
       };
       // Handle an early provider failure while the accepted prompt is checkpointed.
-      bindAutomaticDream({ cfg: runtime.config, registry: runtime.registry, sessionId: session.record.id,
+      const reframe = runtime.registry.turnPolicyDescriptor()?.name === "reframe";
+      if (!reframe) bindAutomaticDream({ cfg: runtime.config, registry: runtime.registry, sessionId: session.record.id,
         authority: "acp", restricted: Boolean(hostProfile) || Boolean(options.buildRuntime && !options.automaticDreamProvider) });
       const answerResult = runtime.agent.runResilient(input.text, {
         signal: pending.signal,
@@ -1461,7 +1464,7 @@ export function createNekoAcpAgent(options: AcpRuntimeFactoryOptions = {}): acp.
         : { status: "idle", lastStopReason: stopReason, activeToolCallIds: [] };
       await persist(session, session.record.turnState);
       if (stopReason === "end_turn") {
-        scheduleAutomaticDream({ cfg: runtime.config, registry: runtime.registry, agent: runtime.agent,
+        if (!reframe) scheduleAutomaticDream({ cfg: runtime.config, registry: runtime.registry, agent: runtime.agent,
           sessionId: session.record.id, authority: "acp", restricted: Boolean(hostProfile) || Boolean(options.buildRuntime && !options.automaticDreamProvider),
           providerFactory: options.automaticDreamProvider,
           taskInput: taskSessions.has(session.record.id) ? () => taskSessions.get(session.record.id)!.dreamInput() : undefined,

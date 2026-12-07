@@ -126,3 +126,18 @@ remain separate evidence channels.
 - **No context bloat** — progressive disclosure means N skills cost N descriptions, not N bodies.
 - **Composable** — a task can pull several skills; skills + MCP + memory compound.
 - **Distributable** — a domain is just files; bundle them as a plugin later with zero core changes.
+
+### Reframe an idea before implementing
+
+Enter `/reframe <what you are trying to build>` in the terminal chat, or run
+`neko run "/reframe <what you are trying to build>"`. Standard ACP hosts can
+send the same leading text as a normal user turn. The command turns uncertain
+language into candidate interpretations, useful expert terms, and a measurable
+brief. Use relevant files as evidence, or describe the goal if there is no code yet.
+
+It is an explicit analysis turn, not a keyword-triggered skill: it admits only
+the already configured read/search tools, not Bash, edits, browser control, or
+delegation. Existing read permissions continue to apply; missing tools are not
+enabled. It does not start automatic Dream or an implementation loop. Launch-
+authorized exclusive ACP host profiles retain their own behavior. The prompt
+design is inspired by [Lauren Tan's Pstack Reframe](https://github.com/cursor/plugins/blob/main/pstack/skills/reframe/SKILL.md).

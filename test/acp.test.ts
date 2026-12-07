@@ -1188,3 +1188,44 @@ test("ACP checkpoints redact the resolved provider credential without losing ord
   expect(raw).toContain("ordinary context plus [redacted credential]");
   expect(loadSession(id)?.messages.some((message) => String(message.content).includes("[redacted credential]"))).toBe(true);
 });
+
+test("ACP /reframe uses the read-only lease for exactly one operator turn", async () => {
+  const root = tempRoot();
+  const home = tempRoot();
+  const config = loadConfig({ cwd:root, home });
+  config.data.mode = "auto";
+  let calls = 0;
+  const provider: Provider = { async complete(messages, tools = []) {
+    const names = tools.map(s => s.function.name);
+    if (calls++ === 0) {
+      expect(names).toContain("read_file");
+      expect(names).not.toContain("write_file");
+      expect(messages[0].content).toContain("read-only design coaching");
+      return { content:null,tool_calls:[{id:"acp-reframe-forbidden",name:"write_file",arguments:{path:"forbidden.txt",content:"x"}}] };
+    }
+    if (calls === 2) {
+      expect(messages.at(-1).content).toContain("not available");
+      return { content:"Use incremental hydration and set a p95 target.",tool_calls:[] };
+    }
+    expect(names).toContain("write_file");
+    expect(messages[0].content).not.toContain("read-only design coaching");
+    return { content:"Normal turn.",tool_calls:[] };
+  } };
+  const agentApp = createNekoAcpAgent({
+    config,
+    buildRuntime:async (cfg, options) => {
+      const registry = new ToolRegistry(options.root, options.mode, options.approval);
+      return { registry, config:cfg, agent:new Agent({provider,tools:registry,maxSteps:4,onDelta:options.onDelta,onEvent:options.onEvent}), close:async()=>{} };
+    },
+  });
+  await acp.client({name:"reframe-test"}).connectWith(agentApp,async(ctx) => {
+    await ctx.request(acp.methods.agent.initialize,{protocolVersion:acp.PROTOCOL_VERSION,clientCapabilities:{}});
+    const s = await ctx.request(acp.methods.agent.session.new,{cwd:root,mcpServers:[]});
+    const r = await ctx.request(acp.methods.agent.session.prompt,{sessionId:s.sessionId,prompt:[{type:"text",text:"/reframe faster session resume"}]});
+    expect(r.stopReason).toBe("end_turn");
+    expect(() => readFileSync(join(root,"forbidden.txt"))).toThrow();
+    const normal = await ctx.request(acp.methods.agent.session.prompt,{sessionId:s.sessionId,prompt:[{type:"text",text:"Continue normal work."}]});
+    expect(normal.stopReason).toBe("end_turn");
+  });
+  expect(calls).toBe(3);
+});

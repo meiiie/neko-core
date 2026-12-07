@@ -50,6 +50,7 @@ import { buildAgentRuntime } from "../src/adapters/agent-runtime.ts";
 import type { AgentRuntime } from "../src/adapters/agent-runtime.ts";
 import { createTaskSession, importTaskSessionV1, inspectTaskSession, loadTaskSession, taskSessionConfigId, taskSessionContextMode, type TaskRuntimeInput, type TaskSessionCoordinator, type TaskSessionRuntime } from "../src/adapters/task-session.ts";
 import { matchedTurnContext } from "../src/adapters/turn-context.ts";
+import { isReframeRequest } from "../src/adapters/reframe.ts";
 import { planTurnCapabilities } from "../src/adapters/turn-capabilities.ts";
 import {
   collectCapabilities,
@@ -1258,6 +1259,7 @@ async function cmdRun(args: Args): Promise<number> {
     return 2;
   }
   const originalInstruction = instruction;
+  const reframe = isReframeRequest(originalInstruction);
   const originalImageCount = args.images?.length ?? 0;
   let streamed = 0;
   const cfg = load(args);
@@ -1327,7 +1329,7 @@ async function cmdRun(args: Args): Promise<number> {
     : await buildAgent(cfg, args.yolo, onDelta, !!args.noTools, !!args.freehandPrompt, args.freehandMode);
   const { agent, registry } = runtime;
   const dreamSessionId = args.taskSessionId ?? newSessionId();
-  if (!args.freehandMode) bindAutomaticDream({ cfg, registry, sessionId: dreamSessionId });
+  if (!args.freehandMode && !reframe) bindAutomaticDream({ cfg, registry, sessionId: dreamSessionId });
   let lease: ReturnType<ToolRegistry["enterTurn"]>;
   try {
     const plan = planTurnCapabilities({
@@ -1392,7 +1394,7 @@ async function cmdRun(args: Args): Promise<number> {
     // Perception endpoints reject tool schemas. This is decided after the optional caption bridge,
     // without weakening the conservative full capability plan derived from the original envelope.
     registry.noTools = images.length > 0 || !!args.noTools;
-    if (!taskSession && !args.freehandMode) applySkillPolicyForTurn(registry, originalInstruction, registry.root, cfg.resolvedHome);
+    if (!taskSession && !args.freehandMode && !reframe) applySkillPolicyForTurn(registry, originalInstruction, registry.root, cfg.resolvedHome);
     // Non-interactive: every approval prompt auto-denies (no human to answer). Explicit --yolo has
     // no approval prompts; hard refusals remain refusals rather than becoming approval requests.
     const headlessApprovals = !process.stdin.isTTY && !registry.noTools && !args.yolo;
@@ -1419,7 +1421,7 @@ async function cmdRun(args: Args): Promise<number> {
     // Images go single-shot (Agent.run carries them; runUntilDone doesn't).
     // exitWhenIdle: once the implementer is done with no pending tools/todos and verification is ok,
     // stop like --once so headless evals cannot hang in another closed-loop/supervisor review call.
-    const useLoop = !args.freehandMode && !args.once && (args.loop || cfg.autoLoop) && images.length === 0;
+    const useLoop = !reframe && !args.freehandMode && !args.once && (args.loop || cfg.autoLoop) && images.length === 0;
     const answer = useLoop
       ? await agent.runUntilDone(instruction, { exitWhenIdle: true })
       : await agent.runResilient(instruction, { images: images.length ? images : undefined });
@@ -1427,7 +1429,7 @@ async function cmdRun(args: Args): Promise<number> {
     if (streamed === 0 && answer.trim()) console.log(terminalSafeText(answer, { preserveLineBreaks: true })); // synthetic/non-streamed result
     if (agent.completionStatus.ok) {
       taskSession?.checkpoint();
-      if (!args.freehandMode) await runAutomaticDream({ cfg, registry, agent, sessionId: dreamSessionId,
+      if (!args.freehandMode && !reframe) await runAutomaticDream({ cfg, registry, agent, sessionId: dreamSessionId,
         taskInput: taskSession ? () => taskSession!.dreamInput() : undefined,
         notify: message => writeTerminalSafe(process.stderr, message) });
     }
