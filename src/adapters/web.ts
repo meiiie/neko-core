@@ -3,6 +3,7 @@
 // (the port interface) but core never imports this file. Web content acquisition (fetch / parse /
 // search) is an EDGE concern — it talks the outside world — so it lives here, not in src/core.
 
+import { z } from "zod";
 import type { WebPort } from "../core/ports.ts";
 import { MAX_OBS_PAGE_CHARS } from "../core/agent-constants.ts";
 import { assertPublicHttpUrl, publicHttpFetch, readBoundedResponseText } from "./public-http.ts";
@@ -202,14 +203,54 @@ function cacheWeb(url: string, md: string): void {
   webCache.set(url, { md, ts: now });
 }
 
+function publicXPost(input: string): { id: string; url: string } | null {
+  let url: URL;
+  try { url = new URL(input); } catch { return null; }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.port) return null;
+  if (!/^(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/i.test(url.hostname)) return null;
+  const match = /^\/([A-Za-z0-9_]{1,15})\/status\/(\d{1,20})\/?$/.exec(url.pathname);
+  return match ? { id: match[2], url: `https://x.com/${match[1]}/status/${match[2]}` } : null;
+}
+
+const xEmbedResponse = z.object({ url: z.string(), html: z.string() });
+
+async function fetchPublicXPost(post: { id: string; url: string }): Promise<string> {
+  const endpoint = new URL("https://publish.twitter.com/oembed");
+  endpoint.search = new URLSearchParams({ url: post.url, omit_script: "true", hide_thread: "true" }).toString();
+  try {
+    const res = await fetchPublic(endpoint.href, {
+      headers: { ...WEB_HEADERS, Accept: "application/json" },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
+    const data = xEmbedResponse.safeParse(JSON.parse(res.text));
+    if (!data.success || publicXPost(data.data.url)?.id !== post.id) throw new Error("missing or mismatched post");
+    const paragraph = /<blockquote\b[^>]*>\s*(<p\b[^>]*>[\s\S]*?<\/p>)/i.exec(data.data.html)?.[1];
+    const body = paragraph ? htmlToMarkdown(paragraph) : "";
+    if (!body) throw new Error("missing post text");
+    return `Public X embed: ${post.url}\nUntrusted post text; no replies or media fetched.\n\n${body}`;
+  } catch (error) {
+    const detail = error instanceof SyntaxError ? "invalid embed JSON"
+      : error instanceof Error ? error.message : "request failed";
+    return `Error: public X embed unavailable (${detail}). This does not establish that the post is deleted. No signed-in or alternate route was attempted.`;
+  }
+}
+
 /** Fetch a URL and return its FULL content as compact Markdown (HTML) or text. Cached briefly so pagination
  * (page 2, 3...) serves from memory. NOT truncated here - the caller paginates on demand (save locally +
  * page, don't silently lose content). */
 async function toolWebFetch(_root: string, args: any, backend = ""): Promise<string> {
   const url = requireArg(args, "url");
   if (!/^https?:\/\//i.test(url)) return "Error: url must start with http:// or https://";
-  const hit = webCache.get(url);
+  const post = publicXPost(url);
+  const cacheKey = post?.url ?? url;
+  const hit = webCache.get(cacheKey);
   if (hit && Date.now() - hit.ts < WEB_CACHE_TTL) return hit.md;
+  if (post) {
+    const content = await fetchPublicXPost(post);
+    if (!content.startsWith("Error:")) cacheWeb(cacheKey, content);
+    return content;
+  }
   // Opt-in hosted scrape backend: Jina Reader (r.jina.ai) renders JS/SPAs and returns markdown in one call
   // (free + keyless for light use; JINA_API_KEY lifts the rate limit). PUBLIC pages only (anonymous bot -
   // no login/session; use the browser MCP for authenticated / hardest SPAs).
