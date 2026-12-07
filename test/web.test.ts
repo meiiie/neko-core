@@ -264,21 +264,21 @@ test("web_fetch bounds the content passed to its optional summarizer", async () 
 
 test("web_fetch reads a public X post via the official embed without tracking data or credentials", async () => {
   const post = "https://x.com/neko/status/123456789";
-  __setPublicHttpForTest(async (url, init) => {
-    const endpoint = new URL(url);
-    expect(endpoint.origin + endpoint.pathname).toBe("https://publish.twitter.com/oembed");
+  globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const endpoint = new URL(String(input));
+    expect(endpoint.origin + endpoint.pathname).toBe("https://publish.x.com/oembed");
     expect(endpoint.searchParams.get("url")).toBe(post);
     expect(endpoint.searchParams.get("hide_thread")).toBe("true");
     expect(endpoint.searchParams.get("omit_script")).toBe("true");
-    expect(Object.keys(init?.headers ?? {}).some(key => /authorization|cookie/i.test(key))).toBe(false);
-    return {
-      url, status: 200, headers: new Headers(),
-      text: JSON.stringify({
-        url: post,
-        html: '<blockquote class="twitter-tweet"><p>Xin chào &amp; <a href="https://example.com/notes">tài liệu</a></p></blockquote><script>DROP_WIDGET</script>',
-      }),
-    };
-  });
+    expect(init?.redirect).toBe("error");
+    expect(init?.credentials).toBe("omit");
+    expect(new Headers(init?.headers).has("Authorization")).toBe(false);
+    expect(new Headers(init?.headers).has("Cookie")).toBe(false);
+    return json({
+      url: post,
+      html: '<blockquote class="twitter-tweet"><p>Xin chào &amp; <a href="https://example.com/notes">tài liệu</a></p></blockquote><script>DROP_WIDGET</script>',
+    });
+  }, { preconnect: ORIG_FETCH.preconnect });
   const r = reg();
   r.scrapeBackend = "jina";
   const out = await r.execute("web_fetch", { url: "https://twitter.com/neko/status/123456789?s=46#tracking" });
@@ -292,10 +292,10 @@ test("web_fetch fails clearly when the public X embed is blocked, malformed, or 
   let status = 403;
   let text = "{}";
   let requests = 0;
-  __setPublicHttpForTest(async (url) => {
+  globalThis.fetch = Object.assign(async () => {
     requests++;
-    return { url, status, headers: new Headers(), text };
-  });
+    return new Response(text, { status });
+  }, { preconnect: ORIG_FETCH.preconnect });
   const r = reg();
   const args = { url: "https://x.com/neko/status/123456790" };
   expect(await r.execute("web_fetch", args)).toContain("HTTP 403");
@@ -307,6 +307,13 @@ test("web_fetch fails clearly when the public X embed is blocked, malformed, or 
   expect(out).toContain("public X embed");
   expect(out).not.toContain("Wrong post");
   expect(requests).toBe(3);
+});
+
+test("web_fetch bounds the public embed body before parsing", async () => {
+  globalThis.fetch = Object.assign(async () => chunked("x".repeat(TOO_LARGE), "application/json"),
+    { preconnect: ORIG_FETCH.preconnect });
+  const out = await reg().execute("web_fetch", { url: "https://x.com/neko/status/123456792" });
+  expect(out).toContain(`response body exceeds ${PUBLIC_HTTP_MAX_BYTES} bytes`);
 });
 
 test("web_fetch does not send X lookalikes, userinfo, or profile URLs to the embed endpoint", async () => {

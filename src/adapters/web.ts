@@ -215,15 +215,22 @@ function publicXPost(input: string): { id: string; url: string } | null {
 const xEmbedResponse = z.object({ url: z.string(), html: z.string() });
 
 async function fetchPublicXPost(post: { id: string; url: string }): Promise<string> {
-  const endpoint = new URL("https://publish.twitter.com/oembed");
+  // Fixed first-party origin, no redirects: allow the runtime HTTPS proxy without
+  // routing any user-supplied host outside the guarded public HTTP transport.
+  const endpoint = new URL("https://publish.x.com/oembed");
   endpoint.search = new URLSearchParams({ url: post.url, omit_script: "true", hide_thread: "true" }).toString();
   try {
-    const res = await fetchPublic(endpoint.href, {
+    const res = await fetch(endpoint.href, {
       headers: { ...WEB_HEADERS, Accept: "application/json" },
+      credentials: "omit",
+      redirect: "error",
       signal: AbortSignal.timeout(8000),
     });
-    if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
-    const data = xEmbedResponse.safeParse(JSON.parse(res.text));
+    if (res.status !== 200) {
+      await res.body?.cancel();
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const data = xEmbedResponse.safeParse(JSON.parse(await readBoundedResponseText(res)));
     if (!data.success || publicXPost(data.data.url)?.id !== post.id) throw new Error("missing or mismatched post");
     const paragraph = /<blockquote\b[^>]*>\s*(<p\b[^>]*>[\s\S]*?<\/p>)/i.exec(data.data.html)?.[1];
     const body = paragraph ? htmlToMarkdown(paragraph) : "";

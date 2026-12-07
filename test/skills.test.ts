@@ -463,6 +463,13 @@ test("web-reading supports large virtualized feeds without keeping every post in
   expect(collector).not.toContain("document.cookie");
 });
 
+test("web-reach matches a pasted X status and prefers the public X reader", () => {
+  const routed = matchSkill("Đọc link này: https://x.com/neko/status/123456789");
+  expect(routed?.name).toBe("web-reach");
+  expect(routed?.body).toContain("official X oEmbed");
+  expect(routed?.body).not.toContain("pip install agent-reach");
+});
+
 test("sql skill does not false-positive on plain JS edit prompts", () => {
   const plain = [
     "edit src/app.js and fix the array join",
