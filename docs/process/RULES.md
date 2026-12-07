@@ -35,10 +35,7 @@ Current state lives in [ROADMAP.md](ROADMAP.md), engineering history in
 - **`bang_c` is FROZEN.** Read it to port; never edit it. Drop MCQ/contest cruft
   (`rag_*`, `tiered_*`, `rubric`, `profiling`, `pred.csv`).
 
-## Architecture (see `ARCHITECTURE.md`)
-- **Ports & Adapters, dependencies point inward.** Core (`agent`, `tools`, `tool-runtime`,
-  `permissions`, `cost`, `registry`) depends only on *interfaces* (`Provider`, `ToolRegistry`,
-  `ApprovalGate`) — **never** on `ui/` or a UI framework. Enforced by `test/architecture.test.ts`.
+## Architecture (see [architecture guide](ARCHITECTURE.md))
 - **Adapters at the edge.** Anything that touches the outside world (HTTP, MCP, disk, config)
   is an adapter; swap a backend by adding an adapter, not by editing the core.
 - **Extend by the seams.** Use [EXTENDING.md](../EXTENDING.md) and the relevant runtime
@@ -76,9 +73,8 @@ Current state lives in [ROADMAP.md](ROADMAP.md), engineering history in
   natural Vietnamese. Do not assume every Windows terminal uses one code page.
 
 ## Tooling
-- Use `rtk` when installed; fall back to the direct command when unavailable.
-- Use [TESTING.md](TESTING.md) for scoped checks and the full gate. Do not run heavy
-  suites in parallel, paid benchmarks, or the legacy self-improve runner for doc edits.
+- Use `rtk` when installed, otherwise use the direct command. Follow [TESTING.md](TESTING.md) for scope.
+  Paid benchmarks and the legacy self-improve runner are not verification for docs edits.
 - Resolve contradictory working instructions instead of appending another exception.
   Keep reusable rules here, current status in ROADMAP, and dated research non-normative.
 

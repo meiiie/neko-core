@@ -32,7 +32,6 @@ Run on the exact commit that will be tagged, with the runtime that will ship (se
 - `cloudflare/site/public/index.html`: the baked `data-release` values are the FAIL-OPEN fallback,
   shown when the GitHub API is unreachable. Refresh them at release time and redeploy the site;
   the live path needs no deploy, this one does.
-- Version bumped in BOTH `src/shared/version.ts` and `package.json`.
 
 ## 3. Tag -> draft -> publish -> verify (never tag-and-walk-away)
 
