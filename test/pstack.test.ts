@@ -135,10 +135,25 @@ test("all pinned Pstack skills load real, distinct instructions without exposing
     const matched=matchedTurnContext("Diagnose latency in the Neko CLI.",registry,root,3,{pstack:true});
     expect(matched.text).toContain("pstack/benchmark-checklist");
     expect(matched.text).not.toContain("Pin command, build, workload");
-    const named=matchedTurnContext("Dùng Pstack statechart cho mô hình hiện tại.",registry,root,3,{pstack:true});
-    expect(named.skills).toContain("pstack/statechart");
-    expect(named.text).toContain("invalid moves");
-    expect(matchedTurnContext("> Dùng Pstack statechart",registry,root,3,{pstack:true}).skills).not.toContain("pstack/statechart");
+    for (const prompt of [
+      "Dùng Pstack statechart cho mô hình hiện tại.",
+      "Bạn dùng Pstack Statechart cho mô hình này nhé",
+      "Thử dùng Pstack Statechart cho mô hình này",
+      "Bạn thử dùng Pstack Statechart cho mô hình này",
+      "Could you please use Pstack Statechart for this model?",
+    ]) {
+      const named=matchedTurnContext(prompt,registry,root,3,{pstack:true});
+      expect(named.skills,prompt).toContain("pstack/statechart");
+      expect(named.text).toContain("invalid moves");
+    }
+    for (const prompt of [
+      "> Bạn dùng Pstack Statechart cho mô hình này nhé",
+      "Đừng dùng Pstack Statechart",
+      "Dùng Pstack statechart.ts",
+      "Dùng Pstack statechart/x",
+    ]) {
+      expect(matchedTurnContext(prompt,registry,root,3,{pstack:true}).skills,prompt).not.toContain("pstack/statechart");
+    }
     const disabled=configureToolRegistry(new ToolRegistry(root,"plan"),loadConfig({cwd:root,home:root,userOverlay:{pstack_enabled:false}}));
     expect(await disabled.execute("skill",{name:"pstack/benchmark-checklist"})).toContain("no skill");
     const lease=registry.enterTurn({name:"limited",allowedTools:["read_file"],allowBackgroundBash:false});

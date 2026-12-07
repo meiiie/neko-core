@@ -80,7 +80,7 @@ export function pstackSkill(name: string): string | null {
 
 /** Explicit natural-language skill request; quotation, embedded sources and unknown names don't match. */
 export function requestedPstackSkill(raw: string): string | undefined {
-  const request = /^\s*(?:please\s+)?(?:use|apply|dùng|sử dụng|áp dụng)\s+(?:skill\s+)?pstack[ /:]+([a-z][a-z0-9-]*)(?=\s|[,.!?]|$)/iu.exec(raw);
+  const request = /^\s*(?:(?:bạn|could you|can you)\s+)?(?:(?:please|thử|hãy|vui lòng)\s+)?(?:use|apply|dùng|sử dụng|áp dụng)\s+(?:skill\s+)?pstack[ /:]+([a-z][a-z0-9-]*)(?=\s|[,.!?](?:\s|$)|$)/iu.exec(raw);
   const id = request?.[1]?.toLowerCase();
   return id && Object.hasOwn(guides,id) ? `pstack/${id}` : undefined;
 }
