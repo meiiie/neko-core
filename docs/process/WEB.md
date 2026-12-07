@@ -19,6 +19,10 @@ Two layers, simplest first.
     a known URL): a **YouTube** video → its **transcript** via `yt-dlp`; a **GitHub** repo/issue/PR →
     `gh`; an **RSS/Atom** feed → a compact item list. Each falls back to a normal fetch if the tool is
     missing/unauthenticated.
+  - **Public X post links** (`x.com/<handle>/status/<id>` or `twitter.com`) use [X's official
+    oEmbed endpoint](https://developer.x.com/en/docs/x-for-websites/oembed-api), without cookies or an
+    API key. This returns the available text of one post, not a thread, media, or private posts.
+    Use the existing `web_search` with `site:x.com` for indexed results, not exhaustive X search.
   - **`scrape_backend: "jina"`** (opt-in) routes through Jina Reader (`r.jina.ai`) which renders public
     JS/SPAs server-side and returns markdown — free + keyless for light use, `JINA_API_KEY` lifts the
     rate limit. PUBLIC pages only (anonymous — no login).
