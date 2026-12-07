@@ -3089,7 +3089,9 @@ export function ChatApp({ contextMemory, profile, yolo, resume, resumedSession, 
       }
 
       applySkillPolicyForTurn(registryRef.current!, skillInstruction, registryRef.current!.root, cfg.resolvedHome);
-      const matched = matchedTurnContext(skillInstruction, registryRef.current!, cfg.resolvedHome);
+      const matched = matchedTurnContext(skillInstruction, registryRef.current!, cfg.resolvedHome, 3, {
+        pstack: cfg.pstackEnabled && !internal,
+      });
       agentRef.current!.setTurnSystemContext(matched.text);
       for (const name of matched.skills) addLine("info", `skill: ${name}`);
       if (matched.workflow) addLine("info", `workflow: ${matched.workflow}`);
