@@ -1188,3 +1188,31 @@ test("ACP checkpoints redact the resolved provider credential without losing ord
   expect(raw).toContain("ordinary context plus [redacted credential]");
   expect(loadSession(id)?.messages.some((message) => String(message.content).includes("[redacted credential]"))).toBe(true);
 });
+
+test("ACP adds Pstack on a matching human turn and drops it on the next turn", async () => {
+  const root=tempRoot(),home=tempRoot();
+  const config=loadConfig({cwd:root,home});
+  const systems:string[]=[];
+  const names:string[][]=[];
+  const provider:Provider={async complete(messages,tools=[]){
+    systems.push(String(messages[0]?.content));
+    names.push(tools.map(s=>s.function.name));
+    return {content:"checked",tool_calls:[]};
+  }};
+  const agentApp=createNekoAcpAgent({config,buildRuntime:async(cfg,options)=>{
+    const registry=new ToolRegistry(options.root,options.mode,options.approval);
+    return {config:cfg,registry,agent:new Agent({provider,tools:registry,onDelta:options.onDelta,onEvent:options.onEvent}),close:async()=>{}};
+  }});
+  await acp.client({name:"pstack-test"}).connectWith(agentApp,async(ctx)=>{
+    await ctx.request(acp.methods.agent.initialize,{protocolVersion:acp.PROTOCOL_VERSION,clientCapabilities:{}});
+    const s=await ctx.request(acp.methods.agent.session.new,{cwd:root,mcpServers:[]});
+    for(const text of ["Diagnose latency in the Neko CLI.","Cảm ơn bạn."]) {
+      const r=await ctx.request(acp.methods.agent.session.prompt,{sessionId:s.sessionId,prompt:[{type:"text",text}]});
+      expect(r.stopReason).toBe("end_turn");
+    }
+  });
+  expect(systems).toHaveLength(2);
+  expect(systems[0]).toContain("# Pstack workflow: perf-issue");
+  expect(systems[1]).not.toContain("Pstack workflow");
+  expect(names[0]).toEqual(names[1]);
+});

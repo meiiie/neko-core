@@ -1427,6 +1427,8 @@ export function createNekoAcpAgent(options: AcpRuntimeFactoryOptions = {}): acp.
           input.text,
           runtime.registry,
           runtime.config.resolvedHome,
+          3,
+          { pstack: runtime.config.pstackEnabled },
         ).text);
       }
       session.record.turnState = {

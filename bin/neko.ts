@@ -49,6 +49,7 @@ import { assertNoConfiguredCredentialInSourceEvents } from "../src/core/compacti
 import { buildAgentRuntime } from "../src/adapters/agent-runtime.ts";
 import type { AgentRuntime } from "../src/adapters/agent-runtime.ts";
 import { createTaskSession, importTaskSessionV1, inspectTaskSession, loadTaskSession, taskSessionConfigId, taskSessionContextMode, type TaskRuntimeInput, type TaskSessionCoordinator, type TaskSessionRuntime } from "../src/adapters/task-session.ts";
+import { PSTACK_MANIFEST } from "../src/adapters/plugins/pstack.ts";
 import { matchedTurnContext } from "../src/adapters/turn-context.ts";
 import { planTurnCapabilities } from "../src/adapters/turn-capabilities.ts";
 import {
@@ -274,6 +275,7 @@ Commands:
   context       show global identity + project context files loaded
   resume [id]   reopen the latest session for this folder (or an exact id); /resume inside picks others
   sessions      list saved chat sessions
+  plugins       list bundled guidance plugins and whether they are active
   skills        list available skills (~/.neko-core/skills)
   procurement   deterministic sourcing helpers; 'source-plan <identifier>' expands exact-source queries
   recipes       list runnable recipes (~/.neko-core/recipes)
@@ -1051,6 +1053,13 @@ async function cmdOfficeSupport(action: string): Promise<number> {
   return status.state === "ready" ? 0 : 1;
 }
 
+function cmdPlugins(args: Args): number {
+  const m = PSTACK_MANIFEST;
+  const status = load(args).pstackEnabled ? "enabled (automatic on matching human turns)" : "disabled";
+  console.log(`pstack ${m.version} [built-in, ${status}] — ${m.playbooks.length} native playbook routes, ${m.skillCatalog.length} upstream skills indexed.\n${m.upstreamUrl}`);
+  return 0;
+}
+
 function cmdSkills(): number {
   console.log(renderSkills());
   return 0;
@@ -1414,7 +1423,9 @@ async function cmdRun(args: Args): Promise<number> {
         "say plainly what was blocked. Ordinary auto mode does not bypass host computer control or plan review.",
       );
     }
-    agent.setTurnSystemContext(matchedTurnContext(originalInstruction, registry, cfg.resolvedHome).text);
+    agent.setTurnSystemContext(matchedTurnContext(originalInstruction, registry, cfg.resolvedHome, 3, {
+      pstack: cfg.pstackEnabled && !args.freehandMode,
+    }).text);
     // Persist toward the goal when --loop OR config auto_loop is set; --once forces a single shot.
     // Images go single-shot (Agent.run carries them; runUntilDone doesn't).
     // exitWhenIdle: once the implementer is done with no pending tools/todos and verification is ok,
@@ -1762,6 +1773,7 @@ async function main(): Promise<number> {
       case "handoff": return cmdHandoff(args);
       case "context": return cmdContext();
       case "sessions": return cmdSessions();
+      case "plugins": return cmdPlugins(args);
       case "skills": return cmdSkills();
       case "procurement": return cmdProcurement(args);
       case "recipes": return cmdRecipes();

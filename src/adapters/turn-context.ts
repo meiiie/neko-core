@@ -1,3 +1,4 @@
+import { pstackTurnGuidance, type PstackRoute } from "./plugins/pstack.ts";
 import { automaticDreamRecall } from "./automatic-dream.ts";
 /** Turn-scoped model context. Catalog text is coupled to the exact executable tool surface so a
  * narrowed turn never advertises an action the registry will reject. */
@@ -70,6 +71,7 @@ export function subagentTurnContext(registry: ToolRegistry, home: string): strin
 }
 
 export interface MatchedTurnContext {
+  pstackRoute?: PstackRoute;
   text: string;
   skills: string[];
   workflow?: string;
@@ -114,6 +116,7 @@ export function matchedTurnContext(
   registry: ToolRegistry,
   home: string,
   skillLimit = 3,
+  plugins?: { pstack?: boolean },
 ): MatchedTurnContext {
   const effectiveHome = contextHome(registry, home);
   const blocks: string[] = [];
@@ -131,6 +134,11 @@ export function matchedTurnContext(
   if (asyncCancel) blocks.push(asyncCancel);
   const numerical = numericalVerifyGuidance(rawText);
   if (numerical) blocks.push(numerical);
+  // Only entry points carrying raw human intent opt in. Background, model/delegated
+  // text, incompatible hosts and exact-file turns keep their existing behavior.
+  const pstack = plugins?.pstack && !registry.noTools && registry.turnPolicyDescriptor()?.name !== "exact-file-edit"
+    ? pstackTurnGuidance(rawText) : undefined;
+  if (pstack) blocks.push(pstack.text);
   const failureTrace = failureTracePracticeGuidance(rawText);
   if (failureTrace) blocks.push(failureTrace);
   const vietnam = vietnamSovereigntyContext(rawText);
@@ -140,6 +148,7 @@ export function matchedTurnContext(
   return {
     text: blocks.join("\n\n"),
     skills,
+    ...(pstack ? { pstackRoute: pstack.route } : undefined),
     ...(workflow ? { workflow: workflow.name } : undefined),
   };
 }

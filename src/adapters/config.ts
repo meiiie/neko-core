@@ -47,6 +47,7 @@ export interface Profile {
 }
 
 export const DEFAULTS: any = {
+  pstack_enabled: true, // Built-in turn guidance only; never a tool or permission grant.
   dream_mode: "auto", // bounded post-turn prepare + apply; manual/off disables extra requests
   provider: "openai_compat",
   model: "",
@@ -383,6 +384,7 @@ const BOOLEAN_ENV_KEYS = new Set([
   "fullscreen",
   "mcp_lazy",
   "prompt_cache",
+  "pstack_enabled",
   "read_outside_root",
   "sandbox",
   "sandbox_auto_approve",
@@ -700,6 +702,8 @@ export class NekoConfig {
   }
   /** Opt-in pre-completion gate: when no fresh inspection/test evidence exists, intercept the first
    * tool-less final once and force a re-inspection (quality over speed; +1 turn only when needed). */
+  get pstackEnabled(): boolean { return this.data.pstack_enabled !== false; }
+
   get verifyBeforeExit(): boolean { return Boolean(this.data.verify_before_exit); }
   /** Prompt caching (anthropic provider): send cache_control breakpoints so the stable prefix
    * (tools + system) and the growing conversation are cached across steps/turns. ON by default —
