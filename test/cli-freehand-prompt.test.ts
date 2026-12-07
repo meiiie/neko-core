@@ -133,6 +133,7 @@ test("real CLI shell mode exposes only Bash and does not promote plan permission
     expect(res.out).toContain(marker);
     expect(requests[0].tools.map((t: any)=>t.function.name)).toEqual(["bash"]);
     expect(requests[0].tools[0].function.parameters.properties.context_keep).toBeDefined();
+    expect(requests[0].tools[0].function.parameters.properties.context_pin.maxItems).toBe(4);
     const next=requests[1].messages.find((m: any)=>m.role==="tool").content;
     expect(next).toMatch(/denied|not executed|plan/i);
     expect(next).toContain("[Freehand host meter]");

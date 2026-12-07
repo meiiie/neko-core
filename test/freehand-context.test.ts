@@ -66,8 +66,15 @@ test("actual Agent loop curates only after successful execution, while its histo
       usage: { prompt_tokens: 5, completion_tokens: 3 } };
   } };
   const agent = new Agent({ provider, tools: tool, systemPrompt: "system", freehandContext: true, maxSteps: 7 });
+  let projections = 0;
+  const project = agent.providerHistory.bind(agent);
+  agent.providerHistory = () => {
+    projections++;
+    return project();
+  };
   expect(await agent.run("original request")).toBe("done");
   expect(calls).toBe(5);
+  expect(projections).toBe(calls);
   expect(agent.messages.find(m => m.tool_call_id === "call1").content).toContain(raw);
   expect(agent.messages.find(m => m.tool_call_id === "call4").content).not.toContain("[Freehand host meter]");
 });
@@ -84,4 +91,35 @@ test("shell-only policy refuses non-Bash, background, network and unsandboxed re
   expect(String(await r.execute("write_file", { path: "no", content: "no" }))).toMatch(/not available|was not executed/);
   expect(String(await r.execute("bash", { command: ":", network_domains: ["example.com"] }))).toContain("not executed");
   expect(String(await r.execute("bash", { command: ":", run_in_background: true }))).toMatch(/unavailable|not executed/);
+});
+
+test("targeted pins keep specific old evidence without retaining the intervening bulk", () => {
+  const context = new FreehandContext();
+  const evidence = "(exit 0)\nEVIDENCE: first baseline " + "xyz ".repeat(2000);
+  const bulk = "(exit 0)\nINTERMEDIATE " + "lines ".repeat(2000);
+  const history = [
+    { role: "system", content: "policy" }, { role: "user", content: "retain baseline" },
+    action("a"), observation("a", evidence),
+    action("b"), observation("b", bulk),
+    action("bad"), observation("bad", "(exit 1 -- command FAILED)\nreason"),
+    action("c"), observation("c", "(exit 0)\nlatest A"),
+    action("d"), observation("d", "(exit 0)\nlatest B"),
+  ];
+  const initial = context.project(history, meter);
+  expect(initial.at(-1)?.content).toContain('"recentSuccesses":[{"id":1');
+  const original = JSON.stringify(history);
+  context.afterSuccess({context_keep:2,context_pin:[1]});
+  const pinned = context.project(history, meter);
+  expect(pinned[3].content).toBe(evidence);
+  expect(pinned[5].content).toContain("Success #2");
+  expect(pinned[7].content).toBe("(exit 1 -- command FAILED)\nreason");
+  expect(pinned.at(-1)?.content).toContain('"pinned":[1]');
+  expect(JSON.stringify(pinned).length).toBeLessThan(original.length * 0.5);
+  context.afterSuccess({context_keep:4,context_pin:[999],context_note:"REJECT"});
+  const unchanged = context.project(history, meter);
+  expect(unchanged[5].content).not.toContain("INTERMEDIATE");
+  expect(unchanged.at(-1)?.content).not.toContain("REJECT");
+  context.afterSuccess({context_keep:2,context_pin:[]});
+  expect(context.project(history,meter)[3].content).toContain("Success #1");
+  expect(JSON.stringify(history)).toBe(original);
 });
