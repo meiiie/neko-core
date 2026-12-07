@@ -1384,6 +1384,7 @@ export class ToolRegistry {
       if (this.freehandShell === "context") Object.assign(freehandProperties, {
         context_keep: { type: "integer", minimum: 2, maximum: 32, description: "After successful execution, retain this many recent successful shell results in working context." },
         context_note: { type: "string", maxLength: 1200, description: "Optional factual working note, no secrets. Requires context_keep." },
+        context_pin: { type: "array", maxItems: 4, items: { type: "integer", minimum: 1 }, description: "Keep up to four earlier successful shell outputs by the host meter's success numbers. [] clears pins. Requires context_keep." },
       });
       return {
         ...schema,

@@ -17,7 +17,13 @@ neko run --once --freehand "Summarize the local regression logs and validate the
 
 ## A3: a projection, not an editable transcript
 
-On a successful Bash action the model can suggest `context_keep` (2–32 recent successful Bash results) with an optional bounded `context_note`. The next model request can omit older successful output bodies, retaining their exit status and tool-call IDs. Failures, user corrections, system messages and the Agent's canonical in-memory history are preserved. Increasing retention restores eligible recent output. A note is ephemeral model-authored data, not authority, proof or a saved memory; historical note arguments are removed from the provider projection. Failed/rejected tools do not apply curation. Bash cannot overwrite Neko's transcript or acquire new rights through a context option.
+On a successful Bash action the model can suggest `context_keep` (2–32 recent successful Bash results) with an optional bounded `context_note`. The next model request can omit older successful output bodies, retaining their exit status and tool-call IDs. Failures, user corrections, system messages and the Agent's canonical in-memory history are preserved. Increasing retention restores eligible recent output. A model can also send
+`context_pin` with up to four previously visible success numbers to preserve or
+restore specific older outputs; `[]` clears it. For example,
+`{ "command": ":", "context_keep": 2, "context_pin": [1] }` keeps success #1
+plus the last two successful outputs, if the command is permitted and succeeds.
+The meter lists up to the latest eight success numbers and their original
+character sizes. Numbers are local to the run, not session or provider IDs. A note is ephemeral model-authored data, not authority, proof or a saved memory; historical note arguments are removed from the provider projection. Failed/rejected tools do not apply curation. Bash cannot overwrite Neko's transcript or acquire new rights through a context option.
 
 The host reports estimated projected context, steps, elapsed time and cumulative provider-reported input/output/cache counts. It does not guess dollar cost or claim a billing figure. In A3, the host stops before the estimated safety limit instead of silently rewriting history through automatic in-run compaction. These adaptations intentionally differ from the paper's mutable native-message file and acceptance of model-chosen arbitrary timeouts. They preserve enforceable host constraints.
 

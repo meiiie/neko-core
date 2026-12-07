@@ -1640,7 +1640,10 @@ export class Agent {
         }
         return this.safeExecute(call, signal);
       };
-      let estimatedTokens = estimateRequestTokens(this.providerHistory(), toolSchemas);
+      // In this mode the safety check, estimate event and provider share the same projection.
+      // Its meter and curation are computed once per round, with the same immutable input.
+      const freehandRequest = this.freehandContext ? this.providerHistory() : undefined;
+      let estimatedTokens = estimateRequestTokens(freehandRequest ?? this.providerHistory(), toolSchemas);
       // Avoid invalidating prompt caches unless clipping saves a meaningful amount of context.
       const editAt = Math.min(50_000, 0.5 * this.maxContextTokens);
       if (!this.freehandContext && step > 0 && estimatedTokens > editAt && this.shrinkOldObservations(5, 32_000)) {
@@ -1738,7 +1741,7 @@ export class Agent {
       let latestUsage: Usage | undefined;
       // Publish a monotonic estimate until authoritative provider usage arrives.
       this.emit("usage_estimate", {
-        prompt_tokens: this.cost.promptTokens + estimateRequestTokens(this.providerHistory(), toolSchemas),
+        prompt_tokens: this.cost.promptTokens + (freehandRequest ? estimatedTokens : estimateRequestTokens(this.providerHistory(), toolSchemas)),
       });
       // Rebase call-local live usage onto the accumulated turn total.
       const usageBase = {
@@ -1762,7 +1765,7 @@ export class Agent {
       };
       try {
         response = await this.completeMeasured(
-          this.providerHistory(),
+          freehandRequest ?? this.providerHistory(),
           toolSchemas,
           streamedDelta,
           signal,
