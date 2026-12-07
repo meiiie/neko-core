@@ -32,7 +32,7 @@ runtime model or grant its tools permissions.
 | Delivery | `src/adapters/update.ts`, `install.ps1`, `install.sh`, `.github/workflows/` |
 
 See [harness architecture](docs/HARNESS-ARCHITECTURE.md) for context, persistence,
-extension seams, and lifecycle. Dependencies point inward; core must not import adapters/UI.
+extension seams, and lifecycle.
 
 ## Non-negotiables
 
@@ -50,13 +50,7 @@ extension seams, and lifecycle. Dependencies point inward; core must not import 
 
 ## Verification
 
-Use `rtk` if available; otherwise run the underlying command directly. Read/write docs
-as UTF-8. Follow [TESTING.md](docs/process/TESTING.md) for the check scope:
-docs-only changes need link/path checks, stale-guidance review, and `git diff --check`;
-behavior changes need relevant regressions; releases require the complete gate.
-Once sufficient checks pass, repeat or broaden only for new changes or unresolved risk.
-
-Full gate: `bun run typecheck`, `bun run lint`, `bun test`,
-`node bin/neko-source.cjs doctor`, `node bin/neko-source.cjs policy`, `bun run build`.
-Use the Bun version pinned in CI. Do not substitute the frozen Python reference tests.
-Commit/push/release only within the user's requested scope; follow [RELEASE.md](docs/process/RELEASE.md).
+Follow [TESTING.md](docs/process/TESTING.md) for the relevant checks and the full
+gate. Follow [RELEASE.md](docs/process/RELEASE.md) for release checks; a passing
+local build is not evidence of publication. Commit, push, or release only within
+the user's requested scope.

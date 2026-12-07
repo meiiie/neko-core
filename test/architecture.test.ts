@@ -1,38 +1,50 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
-// The dependency rule from ARCHITECTURE.md (Ports & Adapters): dependencies point inward.
-// If this fails, a layering violation crept in - move the logic / add a port, don't loosen.
-const files = (layer: string) => readdirSync(join(import.meta.dir, "..", "src", layer), { withFileTypes: true })
-  .filter((entry) => entry.isFile() && /\.tsx?$/.test(entry.name))
-  .map((entry) => entry.name);
-const CORE = files("core");
-const ADAPTERS = files("adapters");
-const read = (layer: string, f: string) => readFileSync(join(import.meta.dir, "..", "src", layer, f), "utf-8");
+const root = resolve(import.meta.dir, "..");
+const src = join(root, "src");
+const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+  const path = join(dir, entry.name);
+  if (entry.isDirectory()) return files(path);
+  return entry.isFile() && /\.tsx?$/.test(entry.name) ? [path] : [];
+});
+const ts = new Bun.Transpiler({ loader: "ts" });
+const tsx = new Bun.Transpiler({ loader: "tsx" });
+function forbiddenImports(layer: "core" | "adapters", path: string, source: string): string[] {
+  const runtime = (path.endsWith(".tsx") ? tsx : ts).scanImports(source).map((entry) => entry.path);
+  // The transpiler discards type-only edges; preserve the existing static-from check for them.
+  const staticFrom = [...source.matchAll(/\bfrom\s+["']([^"']+)["']/g)].map((m) => m[1]);
+  return [...new Set([...runtime, ...staticFrom])].filter((spec) => {
+    if (/^(?:ink|react)(?:\/|$)/.test(spec)) return true;
+    if (!spec.startsWith(".")) return false;
+    const targetLayer = relative(src, resolve(dirname(path), spec)).replaceAll("\\", "/").split("/")[0];
+    return targetLayer === "ui" || (layer === "core" && targetLayer === "adapters");
+  });
+}
 
-test("core depends only inward (no adapters, no ui, no UI framework)", () => {
-  for (const f of CORE) {
-    const src = read("core", f);
-    expect(src, `${f}: core must not import adapters`).not.toMatch(/from ["']\.\.\/adapters/);
-    expect(src, `${f}: core must not import ui`).not.toMatch(/from ["']\.\.\/ui/);
-    expect(src, `${f}: core must not import a UI framework`).not.toMatch(/from ["'](ink|react)/);
+test("core and adapters respect inward dependencies throughout nested source directories", () => {
+  for (const layer of ["core", "adapters"] as const) {
+    for (const path of files(join(src, layer))) {
+      expect(forbiddenImports(layer, path, readFileSync(path, "utf8")), relative(root, path)).toEqual([]);
+    }
   }
 });
 
-test("adapters never import the ui layer or a UI framework", () => {
-  for (const f of ADAPTERS) {
-    const src = read("adapters", f);
-    expect(src, `${f}: adapters must not import ui`).not.toMatch(/from ["']\.\.\/ui/);
-    expect(src, `${f}: adapters must not import a UI framework`).not.toMatch(/from ["'](ink|react)/);
-  }
+test("architecture check sees dynamic, side-effect, re-export and type-only edges", () => {
+  const core = join(src, "core", "nested", "fixture.ts");
+  expect(forbiddenImports("core", core, 'const x = import("../../adapters/f.ts");')).toEqual(["../../adapters/f.ts"]);
+  expect(forbiddenImports("core", core, 'import "../../ui/style.ts";')).toEqual(["../../ui/style.ts"]);
+  expect(forbiddenImports("core", core, 'export type { X } from "../../adapters/types.ts";')).toEqual(["../../adapters/types.ts"]);
+  expect(forbiddenImports("adapters", join(src, "adapters", "nested", "fixture.ts"), 'const x = require("ink");')).toEqual(["ink"]);
+  expect(forbiddenImports("adapters", join(src, "adapters", "nested", "fixture.ts"), 'import { ok } from "../../core/ok.ts";')).toEqual([]);
 });
 
 test("developer scripts have no broken relative imports", () => {
-  const dir = join(import.meta.dir, "..", "scripts");
+  const dir = join(root, "scripts");
   for (const f of readdirSync(dir).filter((name) => name.endsWith(".ts"))) {
-    const src = readFileSync(join(dir, f), "utf-8");
-    const imports = [...src.matchAll(/(?:from\s+|import\()\s*["'](\.[^"']+)["']/g)];
+    const code = readFileSync(join(dir, f), "utf8");
+    const imports = [...code.matchAll(/(?:from\s+|import\()\s*["'](\.[^"']+)["']/g)];
     for (const match of imports) {
       const target = resolve(dir, match[1]);
       expect(existsSync(target), `${f}: missing relative import ${match[1]}`).toBe(true);

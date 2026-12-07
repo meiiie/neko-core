@@ -1,6 +1,10 @@
 /** Build the single-binary CLI with platform-correct metadata. */
 import { spawnSync } from "node:child_process";
 import { VERSION } from "../src/shared/version.ts";
+import packageInfo from "../package.json";
+import { assertBuildVersion } from "./release-version.ts";
+
+assertBuildVersion(VERSION, packageInfo.version, process.env.GITHUB_REF);
 
 const extra = process.argv.slice(2);
 const target = extra.find((a) => a.startsWith("--target="))?.slice("--target=".length);
