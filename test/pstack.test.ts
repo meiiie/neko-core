@@ -4,6 +4,9 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { PSTACK_MANIFEST, pstackPlaybookIds, pstackTurnGuidance, selectPstackRoute } from "../src/adapters/plugins/pstack.ts";
 import { matchedTurnContext } from "../src/adapters/turn-context.ts";
+import { pstackSkill, pstackSkillIds, pstackSupports } from "../src/adapters/plugins/pstack-skills.ts";
+import { configureToolRegistry } from "../src/adapters/tool-registry.ts";
+import { loadConfig } from "../src/adapters/config.ts";
 import { ToolRegistry } from "../src/core/tool-runtime.ts";
 
 test("native routes cover the pinned Pstack playbook inventory without implicitly invoking agents", () => {
@@ -96,7 +99,9 @@ test("real source CLI routes natural language by default but supports the off sw
     const config={active_profile:"fixture",profiles:{fixture:{provider:"openai_compat",auth:"none",model:"fixture",base_url:`http://127.0.0.1:${server.port}/v1`}},
       mode:"plan",dream_mode:"off",verify_before_exit:false,max_retries:0,offline_retry_seconds:0};
     writeFileSync(configPath,JSON.stringify(config));
-    expect(await run("plugins")).toContain("22 native playbook routes");
+    expect(await run("plugins")).toContain("60 prompt-only skills");
+    expect((await run("plugins","pstack","list")).trim().split(/\r?\n/)).toHaveLength(60);
+    expect(await run("plugins","pstack","skill","benchmark-checklist")).toContain("Pin command, build, workload");
     expect(await run("run","--once","Neko mở phiên lớn bị chậm, đo ở đâu?")).toContain("checked");
     writeFileSync(configPath,JSON.stringify({...config,pstack_enabled:false}));
     expect(await run("plugins")).toContain("disabled");
@@ -107,3 +112,54 @@ test("real source CLI routes natural language by default but supports the off sw
     expect(requests[0].tools).toEqual(requests[1].tools);
   } finally {server.stop(true);rmSync(home,{recursive:true,force:true});}
 },30000);
+
+test("all pinned Pstack skills load real, distinct instructions without exposing executables", async () => {
+  expect(pstackSkillIds()).toEqual(PSTACK_MANIFEST.skillCatalog);
+  expect(pstackSkillIds()).toHaveLength(60);
+  const bodies=new Set<string>();
+  const root=mkdtempSync(join(tmpdir(),"neko-pstack-pack-"));
+  try {
+    const cfg=loadConfig({cwd:root,home:root,userOverlay:{pstack_enabled:true}});
+    const registry=configureToolRegistry(new ToolRegistry(root,"plan"),cfg);
+    for(const id of pstackSkillIds()){
+      const body=pstackSkill(id);
+      expect(body).toContain("host's existing permissions");
+      expect(body).not.toBeNull();
+      if(body) bodies.add(body.split("\n")[1]);
+      expect(await registry.execute("skill",{name:"pstack/"+id})).toContain("no executable path");
+    }
+    expect(bodies.size).toBe(60);
+    expect(pstackSkill("pstack/../../anything")).toBeNull();
+    expect(pstackSkill("__proto__")).toBeNull();
+    for(const id of Object.values(pstackSupports)) expect(pstackSkill(id)).not.toBeNull();
+    const matched=matchedTurnContext("Diagnose latency in the Neko CLI.",registry,root,3,{pstack:true});
+    expect(matched.text).toContain("pstack/benchmark-checklist");
+    expect(matched.text).not.toContain("Pin command, build, workload");
+    for (const prompt of [
+      "Dùng Pstack statechart cho mô hình hiện tại.",
+      "Bạn dùng Pstack Statechart cho mô hình này nhé",
+      "Thử dùng Pstack Statechart cho mô hình này",
+      "Bạn thử dùng Pstack Statechart cho mô hình này",
+      "Could you please use Pstack Statechart for this model?",
+    ]) {
+      const named=matchedTurnContext(prompt,registry,root,3,{pstack:true});
+      expect(named.skills,prompt).toContain("pstack/statechart");
+      expect(named.text).toContain("invalid moves");
+    }
+    for (const prompt of [
+      "> Bạn dùng Pstack Statechart cho mô hình này nhé",
+      "Đừng dùng Pstack Statechart",
+      "Dùng Pstack statechart.ts",
+      "Dùng Pstack statechart/x",
+    ]) {
+      expect(matchedTurnContext(prompt,registry,root,3,{pstack:true}).skills,prompt).not.toContain("pstack/statechart");
+    }
+    const disabled=configureToolRegistry(new ToolRegistry(root,"plan"),loadConfig({cwd:root,home:root,userOverlay:{pstack_enabled:false}}));
+    expect(await disabled.execute("skill",{name:"pstack/benchmark-checklist"})).toContain("no skill");
+    const lease=registry.enterTurn({name:"limited",allowedTools:["read_file"],allowBackgroundBash:false});
+    try {
+      expect(matchedTurnContext("Neko mở phiên lớn bị chậm.",registry,root,3,{pstack:true}).text).not.toContain("pstack/benchmark-checklist");
+      expect(await registry.execute("skill",{name:"pstack/benchmark-checklist"})).toContain("not available");
+    } finally {lease.close();}
+  } finally {rmSync(root,{recursive:true,force:true});}
+});

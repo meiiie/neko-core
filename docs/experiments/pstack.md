@@ -21,8 +21,7 @@ The CLI, terminal chat and standard ACP path use the same deterministic router.
 
 - The manifest indexes all 22 upstream playbooks, 60 skills, two agent definitions and one automation
   family. All 22 playbooks have local guidance; direct natural-language Reframe, Sharpen, playback and
-  instruction audits are also available. The 60 upstream skill entries are an inventory, **not** 60
-  installed executable skills.
+  instruction audits are also available. All 60 skills are available as native guidance on demand, not executable Cursor plugins.
 - One matched workflow is added to the current turn only; no matching playbook means no Pstack text.
   The router ignores fenced quotes and blockquotes, and is not invoked by delegated/benchmark turns,
   exclusive ACP hosts, no-tools turns, existing exact-file turns or the Bash-only Freehand profiles.
@@ -37,3 +36,30 @@ The CLI, terminal chat and standard ACP path use the same deterministic router.
   permission, provider, task and approval policies still apply.
 - This replaces the abandoned slash-command PR #120. A1 prompt-only tests can use
   `NEKO_PSTACK_ENABLED=0` for both arms if comparing against the original pre-plugin baseline.
+
+## Full portable skill pack
+
+Every entry in the pinned catalog now has matching Neko guidance. They are real
+prompt-only skills, available on demand through the existing `skill` tool with
+names like `pstack/benchmark-checklist` and
+`pstack/principle-test-behavior-not-implementation`. The usual natural-language
+router still selects a playbook; when the skill tool is allowed it may name
+one optional companion, not preload all 60. To request a particular technique
+without a slash command, say “Dùng Pstack statechart cho mô hình hiện tại.”
+Turning Pstack off also disables
+runtime dispatch of its skill namespace.
+
+The optional, read-only commands below inspect bundled material, even when
+runtime guidance is disabled. They are not required to use any workflow.
+
+```sh
+neko plugins pstack list
+neko plugins pstack skill benchmark-checklist
+```
+
+All 60 native entries are short adaptations from the same pinned Pstack release.
+Advanced features that require Cursor agents, third-party automation, model
+switching or network credentials are represented as plans and guarded methods,
+not as automatic side effects. The upstream agents, scripts and automations
+are not enrolled or launched by Neko. Explicit permission and supported native
+tools are required for any real operation.
