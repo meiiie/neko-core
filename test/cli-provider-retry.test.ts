@@ -13,7 +13,17 @@ for (const status of [429, 503]) {
     const sentinel = "synthetic-private-provider-body";
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
       calls++;
-      if (calls === 1) return Response.json({ error: { message: sentinel } }, { status, headers: { "retry-after": "0" } });
+      if (calls === 1) {
+        const headers = { "retry-after": "0" };
+        if (provider === "openai_compat") {
+          // Send headers and one chunk but never finish the diagnostic body.
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) { controller.enqueue(new TextEncoder().encode(sentinel)); },
+          });
+          return new Response(body, { status, headers });
+        }
+        return Response.json({ error: { message: sentinel } }, { status, headers });
+      }
       if (provider === "responses") return new Response([
         { type: "response.output_text.delta", delta: "LOCAL_RETRY_OK" },
         { type: "response.completed", response: { output: [] } },
