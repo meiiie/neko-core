@@ -586,7 +586,22 @@ export class OpenAICompatProvider implements Provider {
         });
       } catch (error) {
         if (idleTimer) clearTimeout(idleTimer);
-        if (signal?.aborted) throw error; // user interrupt, not a network blip
+        throwIfAborted(signal);
+        if (idle.signal.aborted) {
+          // A server that did not send headers in time is a request timeout, not a
+          // disconnected client. Nothing reached the model/tool commit boundary.
+          if (httpAttempt >= this.cfg.maxRetries) {
+            throw new ProviderAttemptError("Chat Completions timed out waiting for response headers", "stream_timeout", {
+              retryable: false,
+              cause: error,
+            });
+          }
+          const waitMs = this.retryDelayMs(httpAttempt++);
+          await attemptEvent("retry_scheduled", "stream_timeout", waitMs, this.cfg.maxRetries);
+          onDelta?.(`(response timed out - retrying in ${Math.round(waitMs / 1000)}s, attempt ${httpAttempt}/${this.cfg.maxRetries})`, "reasoning");
+          await sleep(waitMs, signal);
+          continue;
+        }
         if (Date.now() >= offlineDeadline) throw new Error(`openai_compat completion failed: ${messageOf(error)}`);
         netAttempt++;
         const waitMs = this.retryDelayMs(Math.min(netAttempt - 1, 4));
@@ -603,6 +618,7 @@ export class OpenAICompatProvider implements Provider {
             ? await parseStream(res, onDelta!, bumpIdle, opts?.onToolCallReady, continuationScope)
             : parseOpenAIMessage(await res.json(), continuationScope);
         } catch (error) {
+          throwIfAborted(signal);
           if (error instanceof ProviderAttemptError
             && error.retryable
             && error.recovery === "replay"
@@ -619,9 +635,12 @@ export class OpenAICompatProvider implements Provider {
           if (idleTimer) clearTimeout(idleTimer);
         }
       }
-      if (idleTimer) clearTimeout(idleTimer); // non-ok response: stop the timer before retry/throw
-      const body = await res.text().catch(() => "");
       if (RETRYABLE_STATUS.has(res.status) && httpAttempt < this.cfg.maxRetries) {
+        // Status and Retry-After are authoritative. Do not wait for a diagnostic body
+        // (or its cancellation) before recovering.
+        if (idleTimer) clearTimeout(idleTimer);
+        void res.body?.cancel().catch(() => {});
+        throwIfAborted(signal);
         httpAttempt++;
         // Honor Retry-After (429/503) when the server sends it; else exponential backoff.
         const ra = res.headers.get("retry-after");
@@ -632,6 +651,17 @@ export class OpenAICompatProvider implements Provider {
         await sleep(waitMs, signal);
         continue;
       }
+      // Compatibility fallbacks need the diagnostic text. Leave the fetch deadline
+      // armed while consuming it; if the body stalls, retain the known HTTP status.
+      let body = "";
+      try {
+        body = await res.text();
+      } catch {
+        // A failure to read diagnostics must not replace the known HTTP status.
+      } finally {
+        if (idleTimer) clearTimeout(idleTimer);
+      }
+      throwIfAborted(signal);
       // Self-heal: some endpoints reject `reasoning_effort` (the field, or a value they don't accept -
       // e.g. NVIDIA's vLLM takes only low/medium/high, not 'max'). If that's the sole problem, drop the
       // field once and retry, so a configured effort works where supported and degrades where it isn't.
@@ -668,7 +698,7 @@ export class OpenAICompatProvider implements Provider {
         continue;
       }
       const hint = res.status === 429 ? " (rate limited - slow down or raise max_retries)" : "";
-      throw new Error(`HTTP ${res.status}${hint}: ${body.slice(0, 300)}`);
+      throw new Error(`HTTP ${res.status}${hint}${body ? `: ${body.slice(0, 300)}` : ""}`);
     }
   }
 

@@ -33,3 +33,81 @@ for (const Adapter of [OpenAICompatProvider, AnthropicProvider, ResponsesProvide
     } finally { if (timer) clearTimeout(timer); release("synthetic-key"); await outcome; }
   });
 }
+
+for (const status of [400, 429]) {
+  test(`Chat Completions settles even when the HTTP ${status} response body never ends`, async () => {
+    const config = new NekoConfig({
+      base_url: "http://localhost:9/v1", model: "synthetic", timeout_seconds: 0.05,
+      offline_retry_seconds: 60, max_retries: 1, retry_base_delay_seconds: 0.001,
+    }, null, {}, "");
+    const provider = new OpenAICompatProvider(config);
+    const originalFetch = globalThis.fetch;
+    let calls = 0;
+    let close!: () => void;
+    let done = false;
+    let cancelled = false;
+    // SAFETY: test-owned fetch fixture accepts Fetch inputs and only returns Response objects.
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      if (++calls > 1) return Response.json({ choices: [{ message: { content: "recovered" } }] });
+      const body = new ReadableStream<Uint8Array>({
+        cancel() { done = true; cancelled = true; },
+        start(controller) {
+          close = () => { if (!done) { done = true; controller.close(); } };
+          init?.signal?.addEventListener("abort", () => {
+            if (!done) { done = true; controller.error(init.signal?.reason); }
+          }, { once: true });
+          controller.enqueue(new TextEncoder().encode('{"error":'));
+        },
+      });
+      return new Response(body, { status, headers: { "retry-after": "0" } });
+    }) as typeof fetch;
+    const result = provider.complete([]).then(
+      (response) => response.content,
+      (error: Error) => error.message,
+    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const outcome = await Promise.race([result, new Promise<string>((resolve) => {
+        timer = setTimeout(() => resolve("request never settled"), 500);
+      })]);
+      expect(outcome).toBe(status === 429 ? "recovered" : "HTTP 400");
+      expect(calls).toBe(status === 429 ? 2 : 1);
+      if (status === 429) expect(cancelled).toBe(true);
+    } finally {
+      if (timer) clearTimeout(timer);
+      close?.();
+      await result;
+      globalThis.fetch = originalFetch;
+    }
+  });
+}
+
+test("Chat Completions does not classify an idle response before headers as a lost connection", async () => {
+  const provider = new OpenAICompatProvider(new NekoConfig({
+    base_url: "http://localhost:9/v1", model: "synthetic", timeout_seconds: 0.05,
+    offline_retry_seconds: 60, max_retries: 1, retry_base_delay_seconds: 0.001,
+  }, null, {}, ""));
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  const reasons: (string | undefined)[] = [];
+  // SAFETY: test-owned fetch fixture returns a cancellable Promise<Response> for Fetch inputs.
+  globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) => {
+    calls++;
+    return new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  }) as typeof fetch;
+  const user = new AbortController();
+  const timer = setTimeout(() => user.abort(), 500);
+  try {
+    await expect(provider.complete([], undefined, undefined, user.signal, {
+      onAttempt: (event) => { if (event.type === "retry_scheduled") reasons.push(event.reason); },
+    })).rejects.toMatchObject({ code: "stream_timeout" });
+    expect(reasons).toEqual(["stream_timeout"]);
+    expect(calls).toBe(2);
+  } finally {
+    clearTimeout(timer);
+    globalThis.fetch = originalFetch;
+  }
+});
