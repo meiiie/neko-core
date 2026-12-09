@@ -551,7 +551,44 @@ test("contract reviewer inspects the remote artifact when the host root is empty
   }
 });
 
-test("controller time budget preserves a terminal trajectory for artifact grading", async () => {
+for (const exposeDeadlines of [false, true]) {
+  test(`Harbor host deadline disclosure is explicit (enabled=${exposeDeadlines})`, async () => {
+    const deadline = Date.now() + 240_000;
+    const root = mkdtempSync(join(tmpdir(), "neko-harbor-clock-"));
+    const f = await fixture();
+    const system: string[] = [];
+    try {
+      const session = await runHarborHostSession({
+        protocol: f.protocol,
+        hello: f.hello,
+        provider: { async complete(messages) {
+          system.push(String(messages.find((message) => message.role === "system")?.content));
+          return { content: "done", tool_calls: [] };
+        } },
+        hostRoot: root,
+        maxSteps: 8,
+        maxContextTokens: 100_000,
+        adaptiveEffort: false,
+        loop: false,
+        sessionDeadlineAt: deadline,
+        exposeDeadlines,
+      });
+      expect(session.output).toBe("done");
+      expect(system).toHaveLength(1);
+      expect(system[0]?.includes("Tool admission closes at:")).toBe(exposeDeadlines);
+      expect(system[0]?.includes("Controller aborts at:")).toBe(exposeDeadlines);
+      if (exposeDeadlines) {
+        expect(system[0]).toContain(`Tool admission closes at: ${new Date(deadline - HARBOR_TOOL_FINALIZATION_RESERVE_MS).toISOString()}`);
+        expect(system[0]).toContain(`Controller aborts at: ${new Date(deadline - HARBOR_CONTROLLER_FINALIZATION_RESERVE_MS).toISOString()}`);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      await f.protocol.quiesce();
+    }
+  });
+}
+
+test("controller time budget still cuts off when deadlines are disclosed", async () => {
   const now = 1_900_000_000_000;
   jest.useFakeTimers({ now });
   const hostRoot = mkdtempSync(join(tmpdir(), "neko-harbor-time-budget-"));
@@ -576,6 +613,7 @@ test("controller time budget preserves a terminal trajectory for artifact gradin
       adaptiveEffort: false,
       loop: false,
       sessionDeadlineAt: now + HARBOR_CONTROLLER_FINALIZATION_RESERVE_MS + 1_000,
+      exposeDeadlines: true,
     });
     await flushProtocol();
     jest.advanceTimersByTime(1_000);

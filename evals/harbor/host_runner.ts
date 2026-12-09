@@ -1219,6 +1219,8 @@ export interface HarborHostSessionOptions {
   completionMode?: "single" | "self-review" | "contract";
   completionConfig?: NekoConfig;
   providerCallBudget?: number;
+  /** Opt-in research arm. Discloses existing cutoffs without moving them. */
+  exposeDeadlines?: boolean;
   /** Test/embedding overrides may only shorten the production active-session budget. */
   sessionDeadlineAt?: number;
 }
@@ -1587,6 +1589,11 @@ export async function runHarborHostSession(options: HarborHostSessionOptions): P
           onEvent: onAgentEvent,
         })
       : undefined;
+    const clock = options.exposeDeadlines ? [
+      "# BENCHMARK CLOCK (UTC)",
+      `Tool admission closes at: ${new Date(toolAdmissionDeadlineAt).toISOString()}`,
+      `Controller aborts at: ${new Date(controllerDeadlineAt).toISOString()}`,
+    ].join("\n") : "";
     agent = new Agent({
       provider: measuredProvider,
       tools: registry,
@@ -1597,7 +1604,7 @@ export async function runHarborHostSession(options: HarborHostSessionOptions): P
       workDeadlineAt: completionSupervisor ? toolAdmissionDeadlineAt : undefined,
       verifyBeforeExit: true,
       verifyStateChangesBeforeExit: true,
-      systemPrompt: `${DEFAULT_SYSTEM_PROMPT}\n\n${remoteEnvironmentTail(hello)}`,
+      systemPrompt: [DEFAULT_SYSTEM_PROMPT, remoteEnvironmentTail(hello), clock].filter(Boolean).join("\n\n"),
       onEvent: onAgentEvent,
     });
     output = completionMode !== "single"
