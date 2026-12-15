@@ -6,6 +6,19 @@ All notable changes to Neko Core are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.9.7] - 2026-12-07
+
+### Added
+
+- Three optional Freehand-inspired modes for fresh text-only `neko run` tasks:
+  a shorter base prompt, sandboxed foreground Bash only, and model-curated
+  working context with usage and elapsed-time reporting.
+- Working context can omit older successful Bash output from future requests
+  without modifying the canonical history or hiding failed checks.
+
+Existing defaults and approval gates stay unchanged. See
+[Freehand terminal mode](docs/experiments/freehand.md) for flags and restrictions.
+
 ## [1.9.6] - 2026-11-30
 
 ### Fixed
