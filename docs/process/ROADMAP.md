@@ -30,7 +30,7 @@ Publication verified for prior baseline: latest points to v2.0.1, with all 17 re
 
 The v2.1.0 release adds **Neko Live** (`neko live` and `/live`), a floating
 desktop companion built around two capture-excluded Windows 11 native surfaces
-(WPF Companion HUD + separate click-through WinForms Guide/Cursor overlay), a
+(Win32/WinForms GDI+ Companion HUD + separate click-through Guide/Cursor overlay), a
 streaming line-by-line DSL with frame-bound `@N` UIA references and a
 single-mutation observation barrier, a deterministic 5-outcome `LiveSafetyGate`
 (`allow | ask | deny | observe | takeover`), architectural Double-Esc and

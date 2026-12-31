@@ -514,10 +514,16 @@ test("Windows live companion scripts preserve security invariants and UTF-8 i18n
   expect(guideSrc).toContain("SetWindowsHookEx(14,");
   expect(guideSrc).toContain("NekoGuideStdinPump");
   expect(guideSrc).toContain("DoubleEscTriggered");
+  expect(guideSrc).toContain("Add_Load");
+  expect(guideSrc).not.toContain("Add_Shown");
+  expect(guideSrc.match(/\bAdd-Type\b/g)?.length).toBe(1);
   expect(hudSrc).toContain("WDA_EXCLUDEFROMCAPTURE");
   expect(hudSrc).toContain("RegisterHotKey");
   expect(hudSrc).toContain("ShowWithoutActivation");
   expect(hudSrc).toContain("NekoHudStdinPump");
+  expect(hudSrc).toContain("Add_Load");
+  expect(hudSrc).not.toContain("Add_Shown");
+  expect(hudSrc.match(/\bAdd-Type\b/g)?.length).toBe(1);
   expect(existsSync(join(scriptsDir, "live-guide.i18n.txt"))).toBe(true);
   expect(existsSync(join(scriptsDir, "live-hud.i18n.txt"))).toBe(true);
 });
@@ -537,7 +543,7 @@ test.skipIf(process.platform !== "win32")("Windows live companion scripts parse 
   );
   expect(parseCheck.status, parseCheck.stderr).toBe(0);
 
-  // Live IPC smoke test: start both native Windows WPF HUD and click-through Guide overlay,
+  // Live IPC smoke test: start both native Windows Win32/WinForms GDI+ HUD and click-through Guide overlay,
   // send guide annotations + status + cursor move, then cleanly dispose with zero orphan processes.
   const companion = new WindowsLiveCompanion(scriptsDir, "guide");
   try {

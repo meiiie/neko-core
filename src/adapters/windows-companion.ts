@@ -1,5 +1,5 @@
 /**
- * Windows native Live Companion adapter (`live-hud.ps1` WPF HUD + `live-guide.ps1` click-through canvas)
+ * Windows native Live Companion adapter (`live-hud.ps1` Win32/WinForms GDI+ HUD + `live-guide.ps1` click-through canvas)
  * plus a cross-OS terminal fallback for macOS/Linux.
  *
  * Security & lifecycle guarantees:
@@ -90,7 +90,7 @@ function killTreeSync(child: ChildProcessWithoutNullStreams | null): void {
   } catch { /* best-effort teardown */ }
 }
 
-/** Native Windows 11 WPF floating HUD + separate click-through WinForms Guide/Cursor overlay. */
+/** Native Windows 11 Win32/WinForms GDI+ floating HUD + separate click-through Guide/Cursor overlay. */
 export class WindowsLiveCompanion implements LiveCompanionHost {
   private readonly sessionId = randomBytes(8).toString("hex");
   private hud: ChildProcessWithoutNullStreams | null = null;

@@ -12,11 +12,6 @@ $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 
-try {
-  Add-Type 'using System; using System.Runtime.InteropServices; public static class NekoHudDpi { [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value); }'
-  [void][NekoHudDpi]::SetProcessDpiAwarenessContext([IntPtr](-4))
-} catch {}
-
 Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @"
 using System;
 using System.Collections.Concurrent;
@@ -27,10 +22,12 @@ using System.Threading;
 using System.Windows.Forms;
 
 public class NekoLiveHudForm : Form {
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
   [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
   [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint vk);
   [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hwnd, int id);
   [DllImport("user32.dll")] public static extern bool ReleaseCapture();
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
 
@@ -44,6 +41,7 @@ public class NekoLiveHudForm : Form {
   public const int HTCAPTION = 0x02;
   public const int EM_SETCUEBANNER = 0x1501;
   public const int HOTKEY_SUMMON_ID = 0x4E4B;
+  public const int SW_SHOWNOACTIVATE = 4;
 
   public static int HotkeyTriggered = 0;
 
@@ -115,6 +113,8 @@ public static class NekoHudStdinPump {
   }
 }
 "@
+
+try { [void][NekoLiveHudForm]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch {}
 
 $script:outSeq = 0
 function Emit-HudEvent([hashtable]$payload) {
@@ -546,11 +546,17 @@ $script:timer.Add_Tick({
   } catch {}
 })
 
-$form.Add_Shown({
+# Use Load (not Shown) + explicit SW_SHOWNOACTIVATE: windowsHide=true passes STARTF_USESHOWWINDOW=SW_HIDE,
+# which can suppress Form.Shown on consoleless Windows hosts while Form.Load always fires on Handle creation.
+$script:readySent = $false
+$form.Add_Load({
+  if ($script:readySent) { return }
+  $script:readySent = $true
   try {
     [void][NekoLiveHudForm]::SetWindowDisplayAffinity($form.Handle, [NekoLiveHudForm]::WDA_EXCLUDEFROMCAPTURE)
     [void][NekoLiveHudForm]::RegisterHotKey($form.Handle, [NekoLiveHudForm]::HOTKEY_SUMMON_ID, ([NekoLiveHudForm]::MOD_CONTROL -bor [NekoLiveHudForm]::MOD_ALT -bor [NekoLiveHudForm]::MOD_NOREPEAT), [NekoLiveHudForm]::VK_N)
     [NekoLiveHudForm]::SetPlaceholder($inputBox, $script:S.placeholder)
+    [void][NekoLiveHudForm]::ShowWindow($form.Handle, [NekoLiveHudForm]::SW_SHOWNOACTIVATE)
   } catch {}
   $form.ApplyRoundedRegion(14)
   [NekoHudStdinPump]::Start()
