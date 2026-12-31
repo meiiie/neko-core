@@ -59,15 +59,26 @@ if($cmd -eq 'activate'){
   exit 0
 }
 
-# --- target window: env title-substring (largest match) else foreground ---
+function Test-FiniteRect($r){
+  if($null -eq $r){ return $false }
+  return -not ([double]::IsInfinity($r.X) -or [double]::IsNaN($r.X) -or [double]::IsInfinity($r.Y) -or [double]::IsNaN($r.Y) -or [double]::IsInfinity($r.Width) -or [double]::IsNaN($r.Width) -or [double]::IsInfinity($r.Height) -or [double]::IsNaN($r.Height))
+}
+function Test-IsPasswordElement($e){
+  try { return [bool]$e.Current.IsPassword } catch {}
+  try { return [bool]$e.Cached.IsPassword } catch {}
+  return $false
+}
+
+# --- target window: env title-substring (prefer exact & visible largest match) else foreground ---
 if($env:NEKO_UIA_WINDOW){
-  $root=$A::RootElement.FindAll($TS::Children,$TrueC) | Where-Object { $_.Current.Name -like "*$($env:NEKO_UIA_WINDOW)*" } | Sort-Object { $_.Current.BoundingRectangle.Width } -Descending | Select-Object -First 1
+  $q=$env:NEKO_UIA_WINDOW
+  $root=$A::RootElement.FindAll($TS::Children,$TrueC) | Where-Object { $_.Current.Name -like "*$q*" } | Sort-Object @{ Expression={ if($_.Current.Name -eq $q){1}else{0} }; Descending=$true }, @{ Expression={ $r=$_.Current.BoundingRectangle; if((Test-FiniteRect $r) -and $r.Width -gt 0 -and $r.Height -gt 0){1}else{0} }; Descending=$true }, @{ Expression={ $r=$_.Current.BoundingRectangle; if(Test-FiniteRect $r){$r.Width}else{-1} }; Descending=$true } | Select-Object -First 1
 } else { $root=$A::FromHandle([FG]::GetForegroundWindow()) }
 if(-not $root){ Write-Output "(no target window)"; exit 1 }
 
 # --- CacheRequest: bulk-fetch properties + patterns in ONE server-side call (the anti-timeout trick) ---
 $cr=New-Object System.Windows.Automation.CacheRequest
-foreach($p in @($A::NameProperty,$A::ControlTypeProperty,$A::BoundingRectangleProperty,$A::IsEnabledProperty,
+foreach($p in @($A::NameProperty,$A::ControlTypeProperty,$A::BoundingRectangleProperty,$A::IsEnabledProperty,$A::IsPasswordProperty,
   $A::IsInvokePatternAvailableProperty,$A::IsValuePatternAvailableProperty,$A::IsTogglePatternAvailableProperty,
   $A::IsSelectionItemPatternAvailableProperty,$A::IsExpandCollapsePatternAvailableProperty)){ $cr.Add($p) }
 foreach($pat in @([System.Windows.Automation.InvokePattern]::Pattern,[System.Windows.Automation.ValuePattern]::Pattern,[System.Windows.Automation.TogglePattern]::Pattern,[System.Windows.Automation.SelectionItemPattern]::Pattern,[System.Windows.Automation.ExpandCollapsePattern]::Pattern)){ $cr.Add($pat) }
@@ -116,7 +127,7 @@ switch($cmd){
       if($n -ge $max){ break }
       $c=$e.Cached; $ct=$c.ControlType.ProgrammaticName -replace 'ControlType.',''
       $nm=$c.Name; if(-not $nm -or $nm.Length -gt 60){ continue }
-      $r=$c.BoundingRectangle; if($r.Width -le 0 -or [double]::IsInfinity($r.X)){ continue }
+      $r=$c.BoundingRectangle; if(-not (Test-FiniteRect $r) -or $r.Width -le 0 -or $r.Height -le 0){ continue }
       # action verb from the supported pattern (tells gpt-oss invoke vs setvalue vs toggle)
       $act=$null
       if($e.GetCachedPropertyValue($A::IsValuePatternAvailableProperty)){ $act='setvalue' }
@@ -139,8 +150,13 @@ switch($cmd){
       $c=$e.Cached; $ct=$c.ControlType.ProgrammaticName -replace 'ControlType.',''
       if($textTypes -notcontains $ct){ continue }
       $nm=$c.Name; if(-not $nm){ continue }; $nm=$nm.Trim(); if($nm.Length -lt 2){ continue }
-      if($seen.ContainsKey($nm)){ continue }; $seen[$nm]=$true
-      Write-Output $nm; $n++
+      if(-not $seen.ContainsKey($nm)){ $seen[$nm]=$true; Write-Output $nm; $n++ }
+      if(($ct -eq 'Document' -or $ct -eq 'Edit') -and -not $c.IsPassword -and $n -lt $cap){
+        $docVal=$null
+        $vp=Pat $e ([System.Windows.Automation.ValuePattern]::Pattern); if($vp){ $docVal=[string]$vp.Current.Value }
+        if(-not $docVal){ $tp=Pat $e ([System.Windows.Automation.TextPattern]::Pattern); if($tp){ $docVal=[string]$tp.DocumentRange.GetText(1000) } }
+        if($docVal){ $dt=$docVal.Trim(); if($dt.Length -gt 0 -and -not $seen.ContainsKey($dt)){ $seen[$dt]=$true; Write-Output $dt; $n++ } }
+      }
     }
     Write-Output "($n text blocks)"
   }
@@ -162,7 +178,9 @@ switch($cmd){
     }
     if(-not $did){
       if($inputPolicy -eq 'background'){ Write-Output "needs_interaction: no supported UIA invoke pattern on: $name; background policy cannot fall back to a mouse click"; exit 1 }
-      $r=$e.Current.BoundingRectangle; $cx=[int]($r.X+$r.Width/2); $cy=[int]($r.Y+$r.Height/2)
+      $r=$e.Current.BoundingRectangle
+      if($null -eq $r -or [double]::IsInfinity([double]$r.X) -or [double]::IsNaN([double]$r.X) -or [double]::IsInfinity([double]$r.Y) -or [double]::IsNaN([double]$r.Y) -or [double]::IsInfinity([double]$r.Width) -or [double]::IsNaN([double]$r.Width) -or [double]::IsInfinity([double]$r.Height) -or [double]::IsNaN([double]$r.Height) -or $r.Width -le 0 -or $r.Height -le 0){ Write-Output "invoke fallback failed: '$name' has no visible on-screen rectangle (restore/activate window first)"; exit 1 }
+      $cx=[int]($r.X+$r.Width/2); $cy=[int]($r.Y+$r.Height/2)
       [FG]::SetCursorPos($cx,$cy); Start-Sleep -Milliseconds 60; [FG]::mouse_event(0x0002,0,0,0,0); [FG]::mouse_event(0x0004,0,0,0,0); $did="clicked @ $cx,$cy"
     }
     # act->VERIFY: diff the tree + windows AFTER, so the model SEES the effect (no vision, deterministic).
@@ -185,12 +203,20 @@ switch($cmd){
       Write-Output "no ValuePattern on: $name; this may be contenteditable - use computer type with the freshly observed element name"; exit 1
     }
     if($vp.Current.IsReadOnly){ Write-Output "FAIL setvalue: '$name' is READ-ONLY (cannot set)"; exit 1 }
+    $expectedNorm=$value.Replace("`r`n","`n").Replace("`r","`n")
     $vp.SetValue($value)
     # act -> VERIFY (deterministic): read the value back and confirm it landed. Catches input the field
     # rejected / reformatted / masked / truncated -- so the model never assumes a silent setvalue worked.
     Start-Sleep -Milliseconds 40
-    $actual=$vp.Current.Value
-    if($actual -ceq $value){ Write-Output "set+VERIFIED '$name' = '$value'" }
+    $actual=[string]$vp.Current.Value
+    $actualNorm=$actual.Replace("`r`n","`n").Replace("`r","`n")
+    if($actualNorm -cne $expectedNorm -and $value.Length -gt 0){
+      try {
+        $vp.SetValue(''); Start-Sleep -Milliseconds 30; $vp.SetValue($value); Start-Sleep -Milliseconds 40
+        $actual=[string]$vp.Current.Value; $actualNorm=$actual.Replace("`r`n","`n").Replace("`r","`n")
+      } catch {}
+    }
+    if($actualNorm -ceq $expectedNorm){ Write-Output "set+VERIFIED '$name' = '$value'" }
     else { Write-Output "WARN setvalue MISMATCH on '$name': requested '$value' but field now reads '$actual' (rejected/reformatted/masked?)"; exit 1 }
     exit
   }
@@ -209,8 +235,10 @@ switch($cmd){
   }
   "get" {
     $e=FindByName $name; if(-not $e){ Write-Output "not found: $name"; exit 1 }
+    if(Test-IsPasswordElement $e){ Write-Output "value '$name' = '[redacted password field]'"; exit }
     $vp=Pat $e ([System.Windows.Automation.ValuePattern]::Pattern); if($vp){ Write-Output "value '$name' = '$($vp.Current.Value)'"; exit }
     $tp=Pat $e ([System.Windows.Automation.TogglePattern]::Pattern); if($tp){ Write-Output "toggle '$name' = $($tp.Current.ToggleState)"; exit }
+    $tx=Pat $e ([System.Windows.Automation.TextPattern]::Pattern); if($tx){ Write-Output "text '$name' = '$($tx.DocumentRange.GetText(4000))'"; exit }
     Write-Output "name '$name' present (no value/toggle pattern)"
   }
   default { Write-Output "usage: uia.ps1 list | invoke '<name>' | setvalue '<name>' '<text>' | toggle '<name>' | get '<name>'" }

@@ -6,6 +6,26 @@ All notable changes to Neko Core are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-31
+
+### Fixed
+
+- **Windows 11 WinUI 3 `computer read` / `watch` crash (`∞ -> System.Int32`)** (`skills/computer-use/scripts/resident-uia.ps1`, `skills/computer-use/scripts/uia.ps1`):
+  - Guard all `BoundingRectangle` casts and target-window width sorting against `Rect.Empty` (`Double.PositiveInfinity` / `Double.NegativeInfinity` / `NaN`), fixing crashes on offscreen or minimized WinUI 3 controls (such as Windows 11 Notepad).
+  - Prefer exact title and visible non-minimized windows when resolving ambiguous window substrings.
+- **Readable editor content and WinUI 3 `setvalue` reliability**:
+  - `computer read` and `computer watch` now emit bounded text content for non-password `Document` and `Edit` controls, and `computer get` falls back to `TextPattern` when `ValuePattern` is absent.
+  - `computer setvalue` normalizes CRLF/LF on verification and performs one clear-and-reapply pass before reporting a mismatch on RichEdit controls that retain stale leading characters.
+- **Desktop GUI privacy and control hardening**:
+  - Redact `IsPassword` fields in `computer read`, `watch`, and `get` (`[redacted password field]`).
+  - Automatically black out visible password manager and Windows Security credential windows (`1Password`, `Bitwarden`, `KeePass`, `KeePassXC`, `Dashlane`, `LastPass`, `Proton Pass`, `CredentialUIBroker`) in desktop screenshots (`resident-uia.ps1`, `screenshot.ps1`).
+  - Add a global **Double-Esc kill switch** (`WH_KEYBOARD_LL`, 2 presses within 1s) alongside click-to-takeover in `overlay.ps1`, and activate presence overlay cues consistently across foreground `invoke`, `setvalue`, `toggle`, `ocr`, `type`, `key`, `click`, `stroke`, and `scroll` actions while preserving strict `background` input policy isolation.
+
+### Compatibility and limits
+
+- All 2.0.0 and 1.x CLI, session, ACP v1, background input policy, and public SDK contracts remain unchanged.
+- Zero new runtime dependencies were added.
+
 ## [2.0.0] - 2026-12-31
 
 ### Added

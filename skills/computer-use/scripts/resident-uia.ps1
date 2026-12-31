@@ -133,7 +133,7 @@ function Trace-Host([string]$message) {
 
 $cr = New-Object System.Windows.Automation.CacheRequest
 foreach ($p in @(
-  $A::NameProperty, $A::ControlTypeProperty, $A::BoundingRectangleProperty, $A::IsEnabledProperty,
+  $A::NameProperty, $A::ControlTypeProperty, $A::BoundingRectangleProperty, $A::IsEnabledProperty, $A::IsPasswordProperty,
   $A::IsInvokePatternAvailableProperty, $A::IsValuePatternAvailableProperty, $A::IsTogglePatternAvailableProperty,
   $A::IsSelectionItemPatternAvailableProperty, $A::IsExpandCollapsePatternAvailableProperty
 )) { $cr.Add($p) }
@@ -146,12 +146,56 @@ foreach ($pat in @(
 )) { $cr.Add($pat) }
 $ctrlView = PC $A::IsControlElementProperty $true
 
+function Test-FiniteRect($rect) {
+  if ($null -eq $rect) { return $false }
+  return -not (
+    [double]::IsInfinity($rect.X) -or [double]::IsNaN($rect.X) -or
+    [double]::IsInfinity($rect.Y) -or [double]::IsNaN($rect.Y) -or
+    [double]::IsInfinity($rect.Width) -or [double]::IsNaN($rect.Width) -or
+    [double]::IsInfinity($rect.Height) -or [double]::IsNaN($rect.Height)
+  )
+}
+
+function Format-SafeRect($rect) {
+  if (-not (Test-FiniteRect $rect)) { return 'empty' }
+  return "$([int]$rect.X),$([int]$rect.Y),$([int]$rect.Width),$([int]$rect.Height)"
+}
+
+function Test-IsPasswordElement($element) {
+  try { return [bool]$element.Current.IsPassword } catch {}
+  try { return [bool]$element.Cached.IsPassword } catch {}
+  return $false
+}
+
+function Get-SafeElementText($element, [int]$limit = 2000) {
+  if (Test-IsPasswordElement $element) { return $null }
+  try {
+    $vp = Get-Pattern $element ([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($vp) {
+      $v = [string]$vp.Current.Value
+      if ($v.Length -gt $limit) { return $v.Substring(0, $limit) }
+      return $v
+    }
+  } catch {}
+  try {
+    $tp = Get-Pattern $element ([System.Windows.Automation.TextPattern]::Pattern)
+    if ($tp) {
+      $t = [string]$tp.DocumentRange.GetText($limit)
+      return $t
+    }
+  } catch {}
+  return $null
+}
+
 function Get-TargetRoot([string]$window) {
   Trace-Host "find-window start '$window'"
   if ($window) {
-    $found = $A::RootElement.FindAll($TS::Children, $TrueC) |
-      Where-Object { $_.Current.Name -like "*$window*" } |
-      Sort-Object { $_.Current.BoundingRectangle.Width } -Descending |
+    $matches = @($A::RootElement.FindAll($TS::Children, $TrueC) | Where-Object { $_.Current.Name -like "*$window*" })
+    $found = $matches |
+      Sort-Object `
+        @{ Expression = { if ($_.Current.Name -eq $window) { 1 } else { 0 } }; Descending = $true }, `
+        @{ Expression = { $r = $_.Current.BoundingRectangle; if ((Test-FiniteRect $r) -and $r.Width -gt 0 -and $r.Height -gt 0) { 1 } else { 0 } }; Descending = $true }, `
+        @{ Expression = { $r = $_.Current.BoundingRectangle; if (Test-FiniteRect $r) { $r.Width } else { -1 } }; Descending = $true } |
       Select-Object -First 1
     Trace-Host "find-window done found=$([bool]$found)"
     return $found
@@ -200,14 +244,33 @@ function Get-ReadableState($root, [int]$max = 120) {
     # events, while the human-facing read stays deduplicated and compact.
     if ($scanned -lt 1000) {
       $rect = $cached.BoundingRectangle
+      $rectSig = Format-SafeRect $rect
       $fingerprintLabel = if ($label.Length -gt 1000) { $label.Substring(0, 1000) } else { $label }
-      $signature.Add("$type|$([int]$rect.X),$([int]$rect.Y),$([int]$rect.Width),$([int]$rect.Height)|$fingerprintLabel")
+      $signature.Add("$type|$rectSig|$fingerprintLabel")
       $scanned++
     }
-    if ($count -ge $cap -or $seen.ContainsKey($label)) { continue }
-    $seen[$label] = $true
-    $lines.Add($label)
-    $count++
+    if ($count -lt $cap -and -not $seen.ContainsKey($label)) {
+      $seen[$label] = $true
+      $lines.Add($label)
+      $count++
+    }
+    if (($type -eq 'Document' -or $type -eq 'Edit') -and -not $cached.IsPassword) {
+      $docVal = Get-SafeElementText $element 1000
+      if ($docVal) {
+        $docTrim = $docVal.Trim()
+        if ($docTrim.Length -gt 0) {
+          if ($scanned -lt 1000) {
+            $signature.Add("$type|value|$docTrim")
+            $scanned++
+          }
+          if ($count -lt $cap -and -not $seen.ContainsKey($docTrim)) {
+            $seen[$docTrim] = $true
+            $lines.Add($docTrim)
+            $count++
+          }
+        }
+      }
+    }
   }
   $lines.Add("($count text blocks)")
   $text = ('WINDOW|' + $root.Current.Name + "`n" + ($signature -join "`n"))
@@ -309,8 +372,8 @@ function Focus-InputTarget($root, [string]$elementName = '') {
   throw 'target window could not be focused; refusing to send input to another app'
 }
 
-function Assert-AgentPresence($request, [string]$label, [int]$x = 0, [int]$y = 0) {
-  if (-not $request.presence) { return }
+function Assert-AgentPresence($request, [string]$label, [int]$x = -1, [int]$y = -1, [string]$inputPolicy = 'foreground') {
+  if (-not $request.presence -or $inputPolicy -ne 'foreground') { return }
   $stop = "$env:TEMP\neko_overlay.stop"
   $run = "$env:TEMP\neko_overlay.run"
   if ((Test-Path $stop) -and ((Get-Content $stop -TotalCount 1 -ErrorAction SilentlyContinue) -match 'user')) {
@@ -322,7 +385,8 @@ function Assert-AgentPresence($request, [string]$label, [int]$x = 0, [int]$y = 0
       -RedirectStandardOutput "$env:TEMP\neko_overlay.stdout.log" `
       -RedirectStandardError "$env:TEMP\neko_overlay.stderr.log"
   }
-  if ($label -in @('click', 'stroke')) { "$x,$y|Neko $label" | Out-File "$env:TEMP\neko_cursor.txt" -Encoding ascii }
+  if ($x -ge 0 -and $y -ge 0) { "$x,$y|Neko $label" | Out-File "$env:TEMP\neko_cursor.txt" -Encoding ascii }
+  else { "|Neko $label" | Out-File "$env:TEMP\neko_cursor.txt" -Encoding ascii }
   if ($request.window) { [string]$request.window | Out-File "$env:TEMP\neko_active_window.txt" -Encoding utf8 }
 }
 
@@ -457,6 +521,65 @@ public static class NekoFrameDelta {
     return result+" changed="+left+","+top+","+(right-left)+","+(bottom-top);
   }
 }
+
+public static class NekoPrivacyMask {
+  delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+  [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+  [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+  [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder text, int maxCount);
+  [System.Runtime.InteropServices.DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+
+  static readonly string[] SensitiveTokens = new string[] {
+    "1password", "bitwarden", "keepass", "keepassxc", "dashlane", "lastpass",
+    "proton pass", "protonpass", "credentialuibroker", "windows security"
+  };
+
+  static bool IsSensitive(string value) {
+    if (string.IsNullOrEmpty(value)) return false;
+    string lower = value.ToLowerInvariant();
+    for (int i = 0; i < SensitiveTokens.Length; i++) {
+      if (lower.Contains(SensitiveTokens[i])) return true;
+    }
+    return false;
+  }
+
+  public static int MaskSensitiveWindows(Bitmap bitmap, int originX, int originY) {
+    int masked = 0;
+    using (Graphics g = Graphics.FromImage(bitmap))
+    using (Brush black = new SolidBrush(Color.Black)) {
+      EnumWindows((hWnd, lParam) => {
+        try {
+          if (!IsWindowVisible(hWnd) || IsIconic(hWnd)) return true;
+          var sb = new System.Text.StringBuilder(256);
+          GetWindowText(hWnd, sb, sb.Capacity);
+          string title = sb.ToString();
+          string procName = "";
+          uint pid = 0;
+          GetWindowThreadProcessId(hWnd, out pid);
+          if (pid != 0) {
+            try { procName = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch {}
+          }
+          if (!IsSensitive(title) && !IsSensitive(procName)) return true;
+          RECT r;
+          if (!GetWindowRect(hWnd, out r)) return true;
+          int x = Math.Max(0, r.Left - originX);
+          int y = Math.Max(0, r.Top - originY);
+          int w = Math.Min(bitmap.Width, r.Right - originX) - x;
+          int h = Math.Min(bitmap.Height, r.Bottom - originY) - y;
+          if (w > 0 && h > 0) {
+            g.FillRectangle(black, x, y, w, h);
+            masked++;
+          }
+        } catch {}
+        return true;
+      }, IntPtr.Zero);
+    }
+    return masked;
+  }
+}
 "@
   $script:captureReady = $true
 }
@@ -475,6 +598,7 @@ function Invoke-Capture([string]$path, [int]$width = 768) {
     $graphics = [System.Drawing.Graphics]::FromImage($full)
     try { $graphics.CopyFromScreen($bounds.Left,$bounds.Top,0,0,$full.Size,[System.Drawing.CopyPixelOperation]::SourceCopy) }
     finally { $graphics.Dispose() }
+    [void][NekoPrivacyMask]::MaskSensitiveWindows($full, $bounds.Left, $bounds.Top)
     $graphics = [System.Drawing.Graphics]::FromImage($small)
     try { $graphics.DrawImage($full,0,0,$width,$height) }
     finally { $graphics.Dispose() }
@@ -647,7 +771,7 @@ function Invoke-UiaRequest($request) {
         $label = $cached.Name
         if (-not $label -or $label.Length -gt 60) { continue }
         $rect = $cached.BoundingRectangle
-        if ($rect.Width -le 0 -or [double]::IsInfinity($rect.X)) { continue }
+        if ($null -eq $rect -or [double]::IsInfinity([double]$rect.X) -or [double]::IsNaN([double]$rect.X) -or [double]::IsInfinity([double]$rect.Y) -or [double]::IsNaN([double]$rect.Y) -or [double]::IsInfinity([double]$rect.Width) -or [double]::IsNaN([double]$rect.Width) -or [double]::IsInfinity([double]$rect.Height) -or [double]::IsNaN([double]$rect.Height) -or $rect.Width -le 0 -or $rect.Height -le 0) { continue }
         $verb = $null
         if ($element.GetCachedPropertyValue($A::IsValuePatternAvailableProperty)) { $verb = 'setvalue' }
         elseif ($element.GetCachedPropertyValue($A::IsTogglePatternAvailableProperty)) { $verb = 'toggle' }
@@ -668,6 +792,7 @@ function Invoke-UiaRequest($request) {
       return @(Get-ReadableSnapshot $root $max)
     }
     'ocr' {
+      if ($request.presence -and $inputPolicy -eq 'foreground') { Assert-AgentPresence $request 'ocr' -1 -1 $inputPolicy }
       return Invoke-Ocr $root
     }
     'watch' {
@@ -709,10 +834,13 @@ function Invoke-UiaRequest($request) {
       if (-not $name) { throw "computer get needs 'name'" }
       $element = Find-ByName $root $name
       if (-not $element) { throw "not found: $name" }
+      if (Test-IsPasswordElement $element) { return "value '$name' = '[redacted password field]'" }
       $vp = Get-Pattern $element ([System.Windows.Automation.ValuePattern]::Pattern)
       if ($vp) { return "value '$name' = '$($vp.Current.Value)'" }
       $tp = Get-Pattern $element ([System.Windows.Automation.TogglePattern]::Pattern)
       if ($tp) { return "toggle '$name' = $($tp.Current.ToggleState)" }
+      $txt = Get-Pattern $element ([System.Windows.Automation.TextPattern]::Pattern)
+      if ($txt) { return "text '$name' = '$($txt.DocumentRange.GetText(4000))'" }
       return "name '$name' present (no value/toggle pattern)"
     }
     'setvalue' {
@@ -725,10 +853,33 @@ function Invoke-UiaRequest($request) {
         throw "no ValuePattern on: $name; this may be contenteditable - use computer type with the freshly observed element name"
       }
       if ($vp.Current.IsReadOnly) { throw "setvalue: '$name' is READ-ONLY" }
+      if ($request.presence -and $inputPolicy -eq 'foreground') {
+        $elRect = $element.Current.BoundingRectangle
+        $finite = ($null -ne $elRect) -and -not ([double]::IsInfinity([double]$elRect.X) -or [double]::IsNaN([double]$elRect.X) -or [double]::IsInfinity([double]$elRect.Y) -or [double]::IsNaN([double]$elRect.Y) -or [double]::IsInfinity([double]$elRect.Width) -or [double]::IsNaN([double]$elRect.Width) -or [double]::IsInfinity([double]$elRect.Height) -or [double]::IsNaN([double]$elRect.Height))
+        if ($finite -and $elRect.Width -gt 0 -and $elRect.Height -gt 0) {
+          Assert-AgentPresence $request 'setvalue' ([int]($elRect.X + $elRect.Width / 2)) ([int]($elRect.Y + $elRect.Height / 2)) $inputPolicy
+        } else {
+          Assert-AgentPresence $request 'setvalue' -1 -1 $inputPolicy
+        }
+      }
+      $expectedNorm = $value.Replace("`r`n", "`n").Replace("`r", "`n")
       $vp.SetValue($value)
       Start-Sleep -Milliseconds 40
-      $actual = $vp.Current.Value
-      if ($actual -cne $value) { throw "setvalue MISMATCH on '$name': requested '$value' but field now reads '$actual'" }
+      $actual = [string]$vp.Current.Value
+      $actualNorm = $actual.Replace("`r`n", "`n").Replace("`r", "`n")
+      # WinUI 3 RichEdit controls (such as Windows 11 Notepad) can retain stale buffer/leading chars on
+      # the first SetValue; clear once and re-apply before reporting a genuine mismatch.
+      if ($actualNorm -cne $expectedNorm -and $value.Length -gt 0) {
+        try {
+          $vp.SetValue('')
+          Start-Sleep -Milliseconds 30
+          $vp.SetValue($value)
+          Start-Sleep -Milliseconds 40
+          $actual = [string]$vp.Current.Value
+          $actualNorm = $actual.Replace("`r`n", "`n").Replace("`r", "`n")
+        } catch {}
+      }
+      if ($actualNorm -cne $expectedNorm) { throw "setvalue MISMATCH on '$name': requested '$value' but field now reads '$actual'" }
       return "set+VERIFIED '$name' = '$value'"
     }
     'toggle' {
@@ -739,6 +890,15 @@ function Invoke-UiaRequest($request) {
       if (-not $tp) {
         if ($inputPolicy -eq 'background') { throw "needs_interaction: no TogglePattern on: $name" }
         throw "no TogglePattern on: $name"
+      }
+      if ($request.presence -and $inputPolicy -eq 'foreground') {
+        $elRect = $element.Current.BoundingRectangle
+        $finite = ($null -ne $elRect) -and -not ([double]::IsInfinity([double]$elRect.X) -or [double]::IsNaN([double]$elRect.X) -or [double]::IsInfinity([double]$elRect.Y) -or [double]::IsNaN([double]$elRect.Y) -or [double]::IsInfinity([double]$elRect.Width) -or [double]::IsNaN([double]$elRect.Width) -or [double]::IsInfinity([double]$elRect.Height) -or [double]::IsNaN([double]$elRect.Height))
+        if ($finite -and $elRect.Width -gt 0 -and $elRect.Height -gt 0) {
+          Assert-AgentPresence $request 'toggle' ([int]($elRect.X + $elRect.Width / 2)) ([int]($elRect.Y + $elRect.Height / 2)) $inputPolicy
+        } else {
+          Assert-AgentPresence $request 'toggle' -1 -1 $inputPolicy
+        }
       }
       $before = $tp.Current.ToggleState
       $tp.Toggle()
@@ -751,6 +911,15 @@ function Invoke-UiaRequest($request) {
       if (-not $name) { throw "computer invoke needs 'name'" }
       $element = Find-ByName $root $name
       if (-not $element) { throw "not found: $name" }
+      if ($request.presence -and $inputPolicy -eq 'foreground') {
+        $elRect = $element.Current.BoundingRectangle
+        $finite = ($null -ne $elRect) -and -not ([double]::IsInfinity([double]$elRect.X) -or [double]::IsNaN([double]$elRect.X) -or [double]::IsInfinity([double]$elRect.Y) -or [double]::IsNaN([double]$elRect.Y) -or [double]::IsInfinity([double]$elRect.Width) -or [double]::IsNaN([double]$elRect.Width) -or [double]::IsInfinity([double]$elRect.Height) -or [double]::IsNaN([double]$elRect.Height))
+        if ($finite -and $elRect.Width -gt 0 -and $elRect.Height -gt 0) {
+          Assert-AgentPresence $request 'invoke' ([int]($elRect.X + $elRect.Width / 2)) ([int]($elRect.Y + $elRect.Height / 2)) $inputPolicy
+        } else {
+          Assert-AgentPresence $request 'invoke' -1 -1 $inputPolicy
+        }
+      }
       $beforeTree = Get-TreeSignature $root
       $beforeWindows = Get-WindowSignature
       $did = $null
@@ -778,6 +947,9 @@ function Invoke-UiaRequest($request) {
       if (-not $did) {
         if ($inputPolicy -eq 'background') { throw "needs_interaction: no supported UIA invoke pattern on: $name; background policy cannot fall back to a mouse click" }
         $rect = $element.Current.BoundingRectangle
+        if ($null -eq $rect -or [double]::IsInfinity([double]$rect.X) -or [double]::IsNaN([double]$rect.X) -or [double]::IsInfinity([double]$rect.Y) -or [double]::IsNaN([double]$rect.Y) -or [double]::IsInfinity([double]$rect.Width) -or [double]::IsNaN([double]$rect.Width) -or [double]::IsInfinity([double]$rect.Height) -or [double]::IsNaN([double]$rect.Height) -or $rect.Width -le 0 -or $rect.Height -le 0) {
+          throw "invoke fallback failed: '$name' has no visible on-screen rectangle (restore/activate window first)"
+        }
         $x = [int]($rect.X + $rect.Width / 2)
         $y = [int]($rect.Y + $rect.Height / 2)
         [void][NekoResidentFg]::SetCursorPos($x, $y)
@@ -803,13 +975,13 @@ function Invoke-UiaRequest($request) {
       return $lines.ToArray()
     }
     'type' {
-      Assert-AgentPresence $request 'type'
+      Assert-AgentPresence $request 'type' -1 -1 $inputPolicy
       [void](Focus-InputTarget $root $name)
       [NekoResidentInputNative]::Text($text)
       return "typed $($text.Length) chars; re-perceive to verify"
     }
     'key' {
-      Assert-AgentPresence $request 'key'
+      Assert-AgentPresence $request 'key' -1 -1 $inputPolicy
       [void](Focus-InputTarget $root $name)
       $sent = Send-KeyChord ([string]$request.keys)
       return "sent key $sent; re-perceive to verify"
@@ -877,7 +1049,7 @@ function Invoke-UiaRequest($request) {
       } else {
         $x = [int]$request.x; $y = [int]$request.y
       }
-      Assert-AgentPresence $request 'click' $x $y
+      Assert-AgentPresence $request 'click' $x $y $inputPolicy
       if ($request.window) { [void](Focus-InputTarget $root) }
       $before = Get-TreeSignature $root
       if ($backend -eq 'sendinput') {
@@ -896,7 +1068,7 @@ function Invoke-UiaRequest($request) {
     }
     'stroke' {
       $points = @($request.points | ForEach-Object { [int]$_ })
-      Assert-AgentPresence $request 'stroke' $points[0] $points[1]
+      Assert-AgentPresence $request 'stroke' $points[0] $points[1] $inputPolicy
       if ($request.window) { [void](Focus-InputTarget $root) }
       Send-Points $points $backend
       if ($backend -eq 'sendinput') { return 'stroke done (SendInput; system cursor moved); re-perceive to verify' }
@@ -905,7 +1077,7 @@ function Invoke-UiaRequest($request) {
     'scroll' {
       $direction = [string]$request.direction
       $amount = if ($request.amount) { [int]$request.amount } else { 1 }
-      Assert-AgentPresence $request 'scroll'
+      Assert-AgentPresence $request 'scroll' -1 -1 $inputPolicy
       $handle = Focus-InputTarget $root
       $rect = New-Object NekoResidentInputNative+RECT
       if (-not [NekoResidentInputNative]::GetWindowRect($handle, [ref]$rect)) { throw 'could not read target window bounds' }

@@ -313,3 +313,60 @@ $w.Content=$b
     await stopWpfFixture(form);
   }
 }, 90_000);
+
+test("resident UIA scripts guard non-finite rects, redact password boxes, mask sensitive captures, and support double-Esc stop", () => {
+  const residentSource = readFileSync(script, "utf8");
+  expect(residentSource).toContain("function Test-FiniteRect");
+  expect(residentSource).toContain("function Format-SafeRect");
+  expect(residentSource).toContain("Test-IsPasswordElement");
+  expect(residentSource).toContain("NekoPrivacyMask");
+  expect(residentSource).toContain("MaskSensitiveWindows");
+  const overlaySource = readFileSync(join(computerSkillDir, "scripts", "overlay.ps1"), "utf8");
+  expect(overlaySource).toContain("SetWindowsHookEx(13,");
+  expect(overlaySource).toContain("vkCode==0x1B");
+  const screenshotSource = readFileSync(join(computerSkillDir, "scripts", "screenshot.ps1"), "utf8");
+  expect(screenshotSource).toContain("NekoShotMask");
+});
+
+test("resident UIA read handles Rect.Empty elements, returns TextBox content, and redacts PasswordBox values", async () => {
+  if (process.platform !== "win32") return;
+  const title = `Neko Resident ReadSafety ${process.pid}`;
+  const secretToken = ["pw", "hidden", "fixture", String(process.pid)].join("-");
+  const source = `
+Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase
+$w=New-Object System.Windows.Window
+$w.Title='${title}'; $w.Width=420; $w.Height=200
+$p=New-Object System.Windows.Controls.StackPanel
+$hidden=New-Object System.Windows.Controls.TextBlock
+$hidden.Text='Collapsed offscreen label'
+$hidden.Visibility=[System.Windows.Visibility]::Collapsed
+$box=New-Object System.Windows.Controls.TextBox
+[System.Windows.Automation.AutomationProperties]::SetName($box,'Notes editor')
+$box.Text='Readable WinUI document text'
+$pw=New-Object System.Windows.Controls.PasswordBox
+[System.Windows.Automation.AutomationProperties]::SetName($pw,'Secret passcode')
+$pw.Password='${secretToken}'
+[void]$p.Children.Add($hidden); [void]$p.Children.Add($box); [void]$p.Children.Add($pw)
+$w.Content=$p
+[void]$w.ShowDialog()
+`;
+  const form = await spawnWpfFixture(source);
+  const host = new ResidentUiaHost(script);
+  try {
+    const readOut = await waitForUiaText(async () => {
+      const response = await host.request({ action: "read", window: title }, 20_000);
+      if (!response.ok) throw new Error(response.error ?? "UIA read failed");
+      return response.output ?? "";
+    }, "Readable WinUI document text");
+    expect(readOut).toContain("Readable WinUI document text");
+    expect(readOut).not.toContain(secretToken);
+
+    const pwGet = await host.request({ action: "get", window: title, name: "Secret passcode" }, 15_000);
+    expect(pwGet.ok).toBe(true);
+    expect(pwGet.output).toContain("[redacted password field]");
+    expect(pwGet.output).not.toContain(secretToken);
+  } finally {
+    await host.dispose();
+    await stopWpfFixture(form);
+  }
+}, 90_000);
