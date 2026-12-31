@@ -554,4 +554,4 @@ test.skipIf(process.platform !== "win32")("Windows live companion scripts parse 
   } finally {
     await companion.dispose();
   }
-}, 30_000);
+}, 60_000);

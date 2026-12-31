@@ -152,13 +152,15 @@ export class WindowsLiveCompanion implements LiveCompanionHost {
       else this.guide = child;
 
       let settled = false;
+      let stderrTail = "";
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
-        reject(new Error(`Neko Live ${role} failed to initialize within 15s`));
-      }, 15_000);
+        killTreeSync(child);
+        const detail = stderrTail.trim();
+        reject(new Error(`Neko Live ${role} failed to initialize within 40s${detail ? `: ${detail}` : ""}`));
+      }, 40_000);
 
-      let stderrTail = "";
       child.stderr.on("data", (chunk) => {
         stderrTail = (stderrTail + chunk.toString("utf8")).slice(-2000);
       });

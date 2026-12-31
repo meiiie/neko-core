@@ -165,10 +165,7 @@ $xaml = @"
     </Style>
   </Window.Resources>
 
-  <Border Margin="10" Background="#EE0F172A" BorderBrush="#334155" BorderThickness="1.2" CornerRadius="16">
-    <Border.Effect>
-      <DropShadowEffect Color="#000000" BlurRadius="22" ShadowDepth="6" Opacity="0.55"/>
-    </Border.Effect>
+  <Border Margin="8" Background="#EE0F172A" BorderBrush="#38BDF8" BorderThickness="1.2" CornerRadius="16">
     <StackPanel Margin="12,10,12,10">
       <!-- Top draggable companion pill -->
       <Grid x:Name="DragBar" Background="Transparent">
