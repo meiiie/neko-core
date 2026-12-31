@@ -516,7 +516,7 @@ test("Windows live companion scripts preserve security invariants and UTF-8 i18n
   expect(guideSrc).toContain("DoubleEscTriggered");
   expect(hudSrc).toContain("WDA_EXCLUDEFROMCAPTURE");
   expect(hudSrc).toContain("RegisterHotKey");
-  expect(hudSrc).toContain('ShowActivated="False"');
+  expect(hudSrc).toContain("ShowWithoutActivation");
   expect(hudSrc).toContain("NekoHudStdinPump");
   expect(existsSync(join(scriptsDir, "live-guide.i18n.txt"))).toBe(true);
   expect(existsSync(join(scriptsDir, "live-hud.i18n.txt"))).toBe(true);
@@ -524,19 +524,18 @@ test("Windows live companion scripts preserve security invariants and UTF-8 i18n
 
 test.skipIf(process.platform !== "win32")("Windows live companion scripts parse cleanly in PowerShell 5.1 and pass live IPC smoke test", async () => {
   if (!WINDOWS_POWERSHELL) throw new Error("trusted Windows PowerShell is unavailable");
-  for (const name of ["live-guide.ps1", "live-hud.ps1"]) {
-    const filePath = join(scriptsDir, name);
-    const parseCheck = spawnSync(
-      WINDOWS_POWERSHELL,
-      [
-        "-NoProfile",
-        "-Command",
-        `$t=$null;$e=$null;[void][Management.Automation.Language.Parser]::ParseFile('${filePath.replace(/'/g, "''")}',[ref]$t,[ref]$e);if($e.Count -gt 0){$e|ForEach-Object{[Console]::Error.WriteLine($_.Message)};exit 1}`,
-      ],
-      { windowsHide: true, encoding: "utf8", timeout: 15_000 },
-    );
-    expect(parseCheck.status, `${name}: ${parseCheck.stderr}`).toBe(0);
-  }
+  const guidePath = join(scriptsDir, "live-guide.ps1").replace(/'/g, "''");
+  const hudPath = join(scriptsDir, "live-hud.ps1").replace(/'/g, "''");
+  const parseCheck = spawnSync(
+    WINDOWS_POWERSHELL,
+    [
+      "-NoProfile",
+      "-Command",
+      `$failed=$false;foreach($p in @('${guidePath}','${hudPath}')){$t=$null;$e=$null;[void][Management.Automation.Language.Parser]::ParseFile($p,[ref]$t,[ref]$e);if($e.Count -gt 0){$failed=$true;$e|ForEach-Object{[Console]::Error.WriteLine($p+': '+$_.Message)}}};if($failed){exit 1}`,
+    ],
+    { windowsHide: true, encoding: "utf8", timeout: 20_000 },
+  );
+  expect(parseCheck.status, parseCheck.stderr).toBe(0);
 
   // Live IPC smoke test: start both native Windows WPF HUD and click-through Guide overlay,
   // send guide annotations + status + cursor move, then cleanly dispose with zero orphan processes.

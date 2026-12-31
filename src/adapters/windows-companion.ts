@@ -126,9 +126,10 @@ export class WindowsLiveCompanion implements LiveCompanionHost {
     }
 
     const env = minimalWindowsSystemEnv();
-    // Start sequentially so cold csc.exe / WPF / WinForms initialization never thrashes 2-vCPU CI hosts.
-    await this.spawnHelper("guide", guideScript, ["-sessionId", this.sessionId], env);
-    await this.spawnHelper("hud", hudScript, ["-sessionId", this.sessionId, "-initialMode", this.initialMode], env);
+    await Promise.all([
+      this.spawnHelper("guide", guideScript, ["-sessionId", this.sessionId], env),
+      this.spawnHelper("hud", hudScript, ["-sessionId", this.sessionId, "-initialMode", this.initialMode], env),
+    ]);
   }
 
   private spawnHelper(
