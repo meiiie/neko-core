@@ -35,6 +35,12 @@ import {
   type ProviderResponse,
   type ToolCall,
 } from "../core/ports.ts";
+import {
+  DualLayerPacer,
+  jitterDelayMs,
+  parseRetryAfterMs,
+  sharedProviderPacer,
+} from "../core/provider-pacer.ts";
 
 import { isJsonNumber, isJsonObject, isObjectValue, isText } from "../shared/wire.ts";
 
@@ -475,6 +481,7 @@ export class OpenAICompatProvider implements Provider {
     private readonly cfg: NekoConfig,
     private readonly resolveApiKey: () => string | Promise<string> = () => cfg.apiKey,
     private readonly resolveHeaders: () => Record<string, string> | Promise<Record<string, string>> = () => ({}),
+    private readonly pacer: DualLayerPacer = sharedProviderPacer,
   ) {}
 
   async complete(messages: any[], tools?: any[], onDelta?: DeltaHook, signal?: AbortSignal, opts?: CompleteOptions): Promise<ProviderResponse> {
@@ -563,6 +570,7 @@ export class OpenAICompatProvider implements Provider {
     };
     for (;;) {
       if (signal?.aborted) throw new DOMException("Aborted by user", "AbortError"); // Esc: stop now
+      const lease = await this.pacer.acquire(continuationScope, { signal });
       wireAttempt++;
       await attemptEvent("attempt_started");
       // IDLE timeout, not a total one. `timeoutSeconds` bounds a STALL (no bytes), reset on every
@@ -586,6 +594,8 @@ export class OpenAICompatProvider implements Provider {
         });
       } catch (error) {
         if (idleTimer) clearTimeout(idleTimer);
+        if (signal?.aborted || idle.signal.aborted) lease.abortUncertain();
+        else lease.complete();
         throwIfAborted(signal);
         if (idle.signal.aborted) {
           // A server that did not send headers in time is a request timeout, not a
@@ -614,10 +624,14 @@ export class OpenAICompatProvider implements Provider {
         // Keep the idle timer live through the body read - bumpIdle on each chunk resets it. A
         // server-declared network_error is replayed only before semantic output was surfaced.
         try {
-          return stream
+          const out = stream
             ? await parseStream(res, onDelta!, bumpIdle, opts?.onToolCallReady, continuationScope)
             : parseOpenAIMessage(await res.json(), continuationScope);
+          lease.complete(out.usage?.total_tokens);
+          return out;
         } catch (error) {
+          if (signal?.aborted || idle.signal.aborted) lease.abortUncertain();
+          else lease.complete();
           throwIfAborted(signal);
           if (error instanceof ProviderAttemptError
             && error.retryable
@@ -635,6 +649,7 @@ export class OpenAICompatProvider implements Provider {
           if (idleTimer) clearTimeout(idleTimer);
         }
       }
+      lease.complete();
       if (RETRYABLE_STATUS.has(res.status) && httpAttempt < this.cfg.maxRetries) {
         // Status and Retry-After are authoritative. Do not wait for a diagnostic body
         // (or its cancellation) before recovering.
@@ -645,6 +660,7 @@ export class OpenAICompatProvider implements Provider {
         // Honor Retry-After (429/503) when the server sends it; else exponential backoff.
         const ra = res.headers.get("retry-after");
         const waitMs = ra ? this.retryAfterMs(ra) : this.retryDelayMs(httpAttempt - 1);
+        if (res.status === 429) this.pacer.onRateLimit(continuationScope, waitMs);
         const label = res.status === 429 ? "rate limited" : `HTTP ${res.status}`;
         await attemptEvent("retry_scheduled", res.status === 429 ? "rate_limited" : "server_error", waitMs, this.cfg.maxRetries);
         onDelta?.(`(${label} - retrying in ${Math.round(waitMs / 1000)}s, attempt ${httpAttempt}/${this.cfg.maxRetries})`, "reasoning");
@@ -704,19 +720,12 @@ export class OpenAICompatProvider implements Provider {
 
   private retryDelayMs(attempt: number): number {
     const seconds = Math.min(this.cfg.retryMaxDelaySeconds, this.cfg.retryBaseDelaySeconds * 2 ** attempt);
-    const baseMs = seconds * 1000;
-    // Symmetric jitter prevents a fleet of paused/reconnected agents from retrying in lockstep.
-    return Math.max(0, Math.round(baseMs * (0.8 + Math.random() * 0.4)));
+    return jitterDelayMs(seconds * 1000);
   }
 
   /** Parse a Retry-After header (delta-seconds or HTTP date), capped at retryMaxDelaySeconds. */
   private retryAfterMs(header: string): number {
-    const capMs = this.cfg.retryMaxDelaySeconds * 1000;
-    const secs = Number(header);
-    if (!Number.isNaN(secs)) return Math.min(Math.max(0, secs * 1000), capMs);
-    const when = Date.parse(header);
-    if (!Number.isNaN(when)) return Math.min(Math.max(0, when - Date.now()), capMs);
-    return Math.min(1000, capMs);
+    return parseRetryAfterMs(header, this.cfg.retryMaxDelaySeconds * 1000);
   }
 }
 

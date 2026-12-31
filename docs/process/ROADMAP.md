@@ -1,6 +1,6 @@
 # Neko Core roadmap
 
-## Current status (2026-11-30) - v1.9.6 prepared; v1.9.5 published
+## Current status (2026-12-31) - v2.0.0 prepared; v1.9.6 published
 
 Neko Core is a production terminal agent with a stable public CLI, embeddable core, and ACP v1 server.
 The current 1.x platform includes:
@@ -25,10 +25,20 @@ The current 1.x platform includes:
 - resumable, disk-streamed release downloads plus compressed transfer artifacts, with final binary digest and
   embedded-version verification before atomic activation.
 
-**Branch:** `main`. **Current release:** [v1.9.5](https://github.com/meiiie/neko-core/releases/tag/v1.9.5); v1.9.6 is prepared, not published.
-Publication verified: latest points to v1.9.5, with all 17 release assets.
+**Branch:** `main`. **Current release:** [v1.9.6](https://github.com/meiiie/neko-core/releases/tag/v1.9.6); v2.0.0 is prepared, not yet published.
+Publication verified for prior baseline: latest points to v1.9.6, with all 17 release assets.
 
-The v1.9.6 candidate removes the redundant verification turn after successful
+The v2.0.0 release introduces five zero-dependency harness architecture pillars
+(pre-commit mutation guard with script tainting and same-batch abort, atomic
+SQLite WAL effect journal and HTTP/PRG/confirm/SMTP outcome classifiers,
+dual-layer provider pacer with phantom-slot accounting and unified Retry-After,
+structure-aware observation projection with SQLite FTS5 task-scoped evidence
+recall, and visual stall/oscillation cycle detection with bilingual artifact
+polarity extraction), alongside all merged `main` capabilities since v1.9.6
+(`#117`..`#126`), while maintaining full 1.x CLI, session, ACP v1, and SDK
+compatibility. See [candidate record](RELEASE-2.0.0.md).
+
+The v1.9.6 release removes the redundant verification turn after successful
 native file edits, preserves credentials during provider profile migration and
 isolates user credentials from trusted project endpoint overrides.
 See [candidate record](RELEASE-1.9.6.md).

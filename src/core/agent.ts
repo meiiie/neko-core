@@ -72,6 +72,13 @@ import {
   missingRequiredArtifacts,
   type MissingArtifact,
 } from "./required-artifacts.ts";
+import {
+  MutatingScriptTracker,
+  isBlockedOrDeniedObservation,
+  shouldAbortBatchCall,
+} from "./pre-commit-guard.ts";
+import { projectCompactToolObservation, type EvidenceStorePort } from "./evidence-index.ts";
+import { VisualCycleTracker } from "./visual-cycle.ts";
 
 export {
   DEFAULT_SYSTEM_PROMPT,
@@ -325,6 +332,8 @@ export class Agent {
   private readonly adaptiveEffort: boolean;
   private readonly completionSupervisor?: CompletionSupervisor;
   private readonly workDeadlineAt?: number;
+  private readonly evidenceStore?: EvidenceStorePort;
+  private readonly scriptTracker: MutatingScriptTracker;
   private freehandContext?: FreehandContext;
   private readonly freehandCredential?: AgentOptions["sourceArchiveCredential"];
   private freehandRun?: { step: number; maxSteps: number; started: number };
@@ -378,12 +387,15 @@ export class Agent {
       this.freehandCredential = opts.sourceArchiveCredential;
     }
     this.workDeadlineAt = Number.isSafeInteger(opts.workDeadlineAt) ? opts.workDeadlineAt : undefined;
+    this.evidenceStore = opts.evidenceStore;
+    this.scriptTracker = new MutatingScriptTracker(this.tools.root);
     const scope = this.tools.taskScope;
     if (scope && opts.sourceArchiveCredential) this.tools.bindCompactionSourceLookup(scope, (id) => {
       const event = this.compactionSourceEvent(id);
       if (event) assertNoConfiguredCredentialInSourceEvents([event], opts.sourceArchiveCredential?.());
       return event;
     });
+    if (scope && opts.evidenceStore) this.tools.bindEvidenceStore(scope, opts.evidenceStore);
   }
 
   /** Deterministic controller verdict for automation. It says only whether known validation debt is
@@ -794,10 +806,14 @@ export class Agent {
     }
     for (const i of oldTextIdx) {
       const m = this.messages[i];
-      m.content = m.content.slice(0, CLIP) + `\n... [${m.content.length - CLIP} ${MARK}] ...`;
       if (m._neko_source_event_id) {
+        m.content = m.content.slice(0, CLIP) + `\n... [${m.content.length - CLIP} ${MARK}] ...`;
         m._neko_source_clipped = true;
         m._neko_source_projection_digest = sourceProjectionDigest(m);
+      } else {
+        const callId = isText(m.tool_call_id) ? m.tool_call_id : "tool";
+        const evidenceId = this.evidenceStore?.index("tool", callId, m.content) ?? undefined;
+        m.content = projectCompactToolObservation(m.content, CLIP, evidenceId);
       }
       shrank = true;
     }
@@ -1482,6 +1498,7 @@ export class Agent {
     this.editsPerPath.clear();
     this.consecutiveUnproductive = 0;
     if (!internal) {
+      this.scriptTracker.clear();
       this.mutationEpoch = 0;
       this.validationExpected = false;
       this.validationResult = undefined;
@@ -1507,6 +1524,7 @@ export class Agent {
 
     let lastSig = ""; // loop guard: detect the model repeating the same tool call (a stuck loop)
     let repeats = 0;
+    const visualCycle = new VisualCycleTracker();
     let mutErrored = false; // tool-error recovery is EDGE-triggered: re-armed by a mutating-tool success
     let verifiedExit = false; // the pre-completion verify gate fires at most once per run
     let planExitChecked = false; // an unfinished todo plan gets one persistence nudge before exit
@@ -1976,6 +1994,7 @@ export class Agent {
         await this.durableCheckpoint();
         if (sourceErrors.length) throw sourceErrors[0];
       } else {
+        let batchBlockedMutation = false;
         for (const call of toolCalls) {
           if (signal?.aborted) return "[interrupted]"; // stop promptly between tools on Esc
             this.emit("tool_call", call);
@@ -1986,13 +2005,35 @@ export class Agent {
             lastSig = repeatableWait ? "" : sig;
             // Distinct edits to one path are counted separately from exact repeats.
             const circuitBlocked = toolchainCircuitOpen && Agent.isToolchainCommand(call);
-            let observation = circuitBlocked
+            const preCommitAborted = batchBlockedMutation
+              && shouldAbortBatchCall(call.name, call.arguments, this.scriptTracker.snapshot(), this.tools.root);
+            let observation = preCommitAborted
+              ? "[pre-commit batch abort] Skipped remaining mutating call in the same batch because an earlier action was blocked or denied. Resolve the blocked step before retrying."
+              : circuitBlocked
               ? "[capability circuit] The sandbox/runtime already failed three independent Bun/Node/package-manager attempts. " +
                 "Stop trying alternate paths, installers, shells, or host computer control. Use structured file tools for work " +
                 "that remains possible, and report test execution as blocked by the unavailable toolchain."
               : repeats >= 2
               ? "[loop guard] You already made this exact tool call 3 times with the same result. Stop repeating it: try a different approach/tool, or give your final answer now."
               : await (eager.get(eagerKey(call)) ?? executeAdmittedTool(call));
+            if (isBlockedOrDeniedObservation(observation)) {
+              if (MUTATING_TOOLS.has(call.name) || Agent.isStateChangingCall(call)
+                || shouldAbortBatchCall(call.name, call.arguments, this.scriptTracker.snapshot(), this.tools.root)) {
+                batchBlockedMutation = true;
+              }
+            } else if (!preCommitAborted && !circuitBlocked && repeats < 2) {
+              const lowerName = call.name.toLowerCase();
+              if (lowerName === "write_file" && isText(call.arguments?.path) && isText(call.arguments?.content)) {
+                this.scriptTracker.observeFileWrite(call.arguments.path, call.arguments.content);
+              } else if (lowerName === "edit" && isText(call.arguments?.path) && isText(call.arguments?.new_string)) {
+                this.scriptTracker.observeFileWrite(call.arguments.path, call.arguments.new_string);
+              } else if (lowerName === "multi_edit" && isText(call.arguments?.path) && Array.isArray(call.arguments?.edits)) {
+                const body = call.arguments.edits.map((item: any) => isText(item?.new_string) ? item.new_string : "").join("\n");
+                this.scriptTracker.observeFileWrite(call.arguments.path, body);
+              } else if (lowerName === "bash" && isText(call.arguments?.command)) {
+                this.scriptTracker.observeBashCommand(call.arguments.command);
+              }
+            }
             noteTool(call, observation);
             // Count only edits that produced a usable result. A rejected or failed edit did
             // not change the file and must not become "you've edited it N times" advice.
@@ -2016,6 +2057,13 @@ export class Agent {
             // advice as local metadata projected into that one result for the next provider
             // request; extra role=tool messages break strict trajectories and ACP replay.
             const advisories: string[] = [];
+            if (call.name.toLowerCase() === "computer" && !preCommitAborted && !circuitBlocked && repeats < 2) {
+              const visualSignal = visualCycle.observe(observation);
+              if (visualSignal) {
+                advisories.push(visualSignal.advisory);
+                this.emit("visual_cycle", visualSignal);
+              }
+            }
             // Give recovery guidance on the first *executed* mutating failure; a user denial
             // remains failed for telemetry, but has no partial edit to repair.
             const mutFailed = MUTATING_TOOLS.has(call.name) && isText(observation) &&

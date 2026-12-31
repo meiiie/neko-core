@@ -3,6 +3,7 @@ import { abortable, throwIfAborted } from "../shared/abort.ts";
 import { randomUUID } from "node:crypto";
 
 import { ProviderAttemptError, type CompleteOptions, type DeltaHook, type Provider, type ProviderResponse } from "../core/ports.ts";
+import { DualLayerPacer, jitterDelayMs, parseRetryAfterMs, sharedProviderPacer } from "../core/provider-pacer.ts";
 import { VERSION } from "../shared/version.ts";
 import type { NekoConfig } from "./config.ts";
 import { parseResponsesStream, toResponsesInput, toResponsesTools } from "./chatgpt-provider.ts";
@@ -21,6 +22,7 @@ export class ResponsesProvider implements Provider {
     private readonly resolveApiKey: () => string | Promise<string> = () => cfg.apiKey,
     private readonly resolveHeaders: () => Record<string, string> | Promise<Record<string, string>> = () => ({}),
     private readonly recoverUnauthorized?: (rejectedToken: string) => void | Promise<void>,
+    private readonly pacer: DualLayerPacer = sharedProviderPacer,
   ) {}
 
   async complete(messages: any[], tools?: any[], onDelta?: DeltaHook, signal?: AbortSignal, opts?: CompleteOptions): Promise<ProviderResponse> {
@@ -78,6 +80,7 @@ export class ResponsesProvider implements Provider {
     let wireAttempt = 0;
     for (;;) {
       if (signal?.aborted) throw new DOMException("Aborted by user", "AbortError");
+      const lease = await this.pacer.acquire(scope, { signal });
       wireAttempt++;
       await opts?.onAttempt?.({ type: "attempt_started", attempt: wireAttempt });
       const idle = new AbortController();
@@ -98,6 +101,8 @@ export class ResponsesProvider implements Provider {
         });
       } catch (error) {
         if (idleTimer) clearTimeout(idleTimer);
+        if (signal?.aborted || idle.signal.aborted) lease.abortUncertain();
+        else lease.complete();
         if (signal?.aborted) throw error;
         if (Date.now() >= offlineDeadline) throw new Error(`Responses completion failed: ${messageOf(error)}`);
         const waitMs = this.retryDelayMs(Math.min(netAttempt++, 4));
@@ -110,14 +115,18 @@ export class ResponsesProvider implements Provider {
       if (response.ok) {
         let semanticActivity = false;
         try {
-          return await parseResponsesStream(
+          const out = await parseResponsesStream(
             response,
             (text, kind) => { if (text) semanticActivity = true; onDelta?.(text, kind); },
             (call) => { semanticActivity = true; opts?.onToolCallReady?.(call); },
             scope,
             bumpIdle,
           );
+          lease.complete(out.usage?.total_tokens);
+          return out;
         } catch (error) {
+          if (signal?.aborted || idle.signal.aborted) lease.abortUncertain();
+          else lease.complete();
           if (signal?.aborted) throw error;
           // The parser also tracks partial tool arguments before onToolCallReady fires.
           const replaySafe = !semanticActivity && (!(error instanceof ProviderAttemptError) || (error.retryable && error.recovery === "replay"));
@@ -134,6 +143,7 @@ export class ResponsesProvider implements Provider {
           if (idleTimer) clearTimeout(idleTimer);
         }
       }
+      lease.complete();
 
       if (idleTimer) clearTimeout(idleTimer);
       const body = await response.text().catch(() => "");
@@ -165,10 +175,11 @@ export class ResponsesProvider implements Provider {
       }
       if (RETRYABLE.has(response.status) && httpAttempt < this.cfg.maxRetries) {
         httpAttempt++;
-        const retryAfter = Number(response.headers.get("retry-after"));
-        const waitMs = Number.isFinite(retryAfter) && retryAfter > 0
-          ? Math.min(retryAfter * 1000, this.cfg.retryMaxDelaySeconds * 1000)
+        const retryAfter = response.headers.get("retry-after");
+        const waitMs = retryAfter
+          ? parseRetryAfterMs(retryAfter, this.cfg.retryMaxDelaySeconds * 1000)
           : this.retryDelayMs(httpAttempt - 1);
+        if (response.status === 429) this.pacer.onRateLimit(scope, waitMs);
         await opts?.onAttempt?.({ type: "retry_scheduled", attempt: wireAttempt, reason: response.status === 429 ? "rate_limited" : "server_error", delayMs: waitMs, maxRetries: this.cfg.maxRetries });
         onDelta?.(`(${response.status === 429 ? "rate limited" : `HTTP ${response.status}`} - retrying in ${Math.round(waitMs / 1000)}s, ${httpAttempt}/${this.cfg.maxRetries})`, "reasoning");
         await wait(waitMs, signal);
@@ -179,7 +190,8 @@ export class ResponsesProvider implements Provider {
   }
 
   private retryDelayMs(attempt: number): number {
-    return Math.min(this.cfg.retryMaxDelaySeconds, this.cfg.retryBaseDelaySeconds * 2 ** attempt) * 1000;
+    const baseMs = Math.min(this.cfg.retryMaxDelaySeconds, this.cfg.retryBaseDelaySeconds * 2 ** attempt) * 1000;
+    return jitterDelayMs(baseMs);
   }
 }
 

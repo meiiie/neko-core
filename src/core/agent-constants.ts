@@ -9,6 +9,7 @@
 import type { DeltaHook, Provider, ToolCall } from "./ports.ts";
 import type { ToolRegistry } from "./tool-runtime.ts";
 import type { CompletionSupervisor } from "./completion-contract.ts";
+import type { EvidenceStorePort } from "./evidence-index.ts";
 
 import { isText } from "../shared/wire.ts";
 
@@ -257,4 +258,7 @@ export interface AgentOptions {
   /** Optional absolute end of the productive work window. Closed-loop controllers use it only for
    * progress guidance; the host remains the authority that aborts work at the real deadline. */
   workDeadlineAt?: number;
+  /** Optional session-scoped local evidence store for indexing evicted tool observations without
+   * mutating canonical assistant tool_calls. */
+  evidenceStore?: EvidenceStorePort;
 }

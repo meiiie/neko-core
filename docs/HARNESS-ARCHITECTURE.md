@@ -84,8 +84,11 @@ The loop includes:
 - preflight validation for tool names and required arguments;
 - eager execution only for safe calls whose order is already valid;
 - concurrent fan-out for independent read-only calls;
-- repetition, failure-streak, and unproductive-result guards;
-- explicit abort propagation through provider, hooks, tools, and sidecars;
+- repetition, failure-streak, unproductive-result, and visual stall/oscillation (`VisualCycleTracker`) guards;
+- pre-commit mutation tracking (`MutatingScriptTracker`) and same-batch mutation abort when an earlier mutating call is blocked or denied;
+- structure-aware observation projection (`projectCompactToolObservation`) with optional task-scoped SQLite FTS5 evidence archiving (`source_lookup` by ID or keyword query) while keeping canonical `assistant.tool_calls` immutable;
+- explicit abort propagation through provider, hooks, tools, and sidecars, backed by a dual-layer provider pacer (`DualLayerPacer`) with shared 429 cooldowns, unified RFC 7231 `Retry-After` handling, and phantom-slot abort accounting;
+- atomic SQLite WAL effect-journal primitives (`SqliteEffectJournal`) and pure HTTP/PRG/confirm/SMTP outcome classifiers for non-replayable external side effects;
 - token/context accounting across every provider call in the turn;
 - validation debt after mutations and a fresh-evidence completion gate;
 - bounded checkpoint continuation for committed partial streams;
