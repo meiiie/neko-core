@@ -41,3 +41,61 @@ export {
   toolSchemas,
 } from "./core/tools.ts";
 export type { ToolSpec } from "./core/tools.ts";
+
+export {
+  MutatingScriptTracker,
+  isBlockedOrDeniedObservation,
+  isIrreversibleExternalMutation,
+  shouldAbortBatchCall,
+  splitShellSegmentsQuoteAware,
+} from "./core/pre-commit-guard.ts";
+
+export {
+  canonicalEffectHash,
+  classifyHttpMutationOutcome,
+  classifySmtpRefusalOutcome,
+  validateConfirmEntityLinkage,
+} from "./core/effect-journal.ts";
+export type {
+  ClassifiedMutationOutcome,
+  ConfirmEndpoint,
+  EffectJournalPort,
+  EffectRecord,
+  EffectReservation,
+  EffectState,
+  HttpMutationOutcomeInput,
+  SmtpOutcome,
+  TerminalEffectState,
+} from "./core/effect-journal.ts";
+
+export {
+  DualLayerPacer,
+  MAX_RETRY_AFTER_MS,
+  jitterDelayMs,
+  parseRetryAfterMs,
+  sharedProviderPacer,
+} from "./core/provider-pacer.ts";
+export type {
+  AcquirePacerOptions,
+  DualLayerPacerOptions,
+  PacerLease,
+} from "./core/provider-pacer.ts";
+
+export {
+  containsConfiguredSecret,
+  inferCsvDelimiter,
+  parseCsvRows,
+  projectCompactToolObservation,
+} from "./core/evidence-index.ts";
+export type {
+  EvidenceEntry,
+  EvidenceHit,
+  EvidenceStorePort,
+  ParsedCsv,
+} from "./core/evidence-index.ts";
+
+export {
+  VisualCycleTracker,
+  extractVisualFrameDigest,
+} from "./core/visual-cycle.ts";
+export type { VisualCycleSignal, VisualLoopKind } from "./core/visual-cycle.ts";

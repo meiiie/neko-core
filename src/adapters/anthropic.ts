@@ -8,6 +8,7 @@ import { abortable, throwIfAborted } from "../shared/abort.ts";
 import type { Usage } from "../core/cost.ts";
 import { splitSystemContext } from "../core/agent-constants.ts";
 import { ProviderAttemptError, type CompleteOptions, type DeltaHook, type Provider, type ProviderResponse, type ToolCall } from "../core/ports.ts";
+import { DualLayerPacer, jitterDelayMs, parseRetryAfterMs, sharedProviderPacer } from "../core/provider-pacer.ts";
 import { NekoConfig } from "./config.ts";
 import { providerScope } from "./provider-scope.ts";
 import { clampEffort, effortLevelsFromError, requestEffort, resolveEffort } from "./effort.ts";
@@ -29,6 +30,7 @@ export class AnthropicProvider implements Provider {
     private readonly cfg: NekoConfig,
     private readonly resolveApiKey: () => string | Promise<string> = () => cfg.apiKey,
     private readonly resolveHeaders: () => Record<string, string> | Promise<Record<string, string>> = () => ({}),
+    private readonly pacer: DualLayerPacer = sharedProviderPacer,
   ) {}
 
   async complete(messages: any[], tools?: any[], onDelta?: DeltaHook, signal?: AbortSignal, opts?: CompleteOptions): Promise<ProviderResponse> {
@@ -115,6 +117,7 @@ export class AnthropicProvider implements Provider {
     let wireAttempt = 0;
     for (;;) {
       if (signal?.aborted) throw new DOMException("Aborted by user", "AbortError");
+      const lease = await this.pacer.acquire(continuationScope, { signal });
       wireAttempt++;
       await opts?.onAttempt?.({ type: "attempt_started", attempt: wireAttempt });
       // IDLE timeout (reset on every streamed chunk), NOT a total request cap: a long-but-healthy
@@ -133,6 +136,8 @@ export class AnthropicProvider implements Provider {
         res = await fetch(url, { method: "POST", headers, body: JSON.stringify(payload), signal: signal ? AbortSignal.any([idle.signal, signal]) : idle.signal });
       } catch (error) {
         if (idleTimer) clearTimeout(idleTimer);
+        if (signal?.aborted || idle.signal.aborted) lease.abortUncertain();
+        else lease.complete();
         if (signal?.aborted) throw error;
         if (Date.now() >= offlineDeadline) throw new Error(`anthropic completion failed: ${msgOf(error)}`);
         netAttempt++;
@@ -147,6 +152,7 @@ export class AnthropicProvider implements Provider {
           const out = stream
             ? await parseStream(res, onDelta!, bumpIdle, opts?.onToolCallReady, continuationScope)
             : parseMessage(await res.json(), continuationScope);
+          lease.complete(out.usage?.total_tokens);
           if (!schemaMode) return out;
           if (nativeSchema) return { ...out, content: extractJsonLoose(out.content ?? ""), tool_calls: [] };
           // Schema mode: the forced tool's validated input IS the result; in the healed (prompt-JSON)
@@ -156,6 +162,8 @@ export class AnthropicProvider implements Provider {
             ? { ...out, content: JSON.stringify(call.arguments ?? {}), tool_calls: [] }
             : { ...out, content: extractJsonLoose(out.content ?? "") };
         } catch (streamErr) {
+          if (signal?.aborted || idle.signal.aborted) lease.abortUncertain();
+          else lease.complete();
           // An IDLE-timeout stall AFTER a 200 (z.ai/GLM occasionally goes silent on TTFT, aborting the stream
           // with a TimeoutError) is a transient hiccup: retry the whole request like a network drop instead of
           // killing the run. A user abort is real; a clean "disconnected before message_stop" stays fatal.
@@ -173,6 +181,7 @@ export class AnthropicProvider implements Provider {
           if (idleTimer) clearTimeout(idleTimer);
         }
       }
+      lease.complete();
       if (idleTimer) clearTimeout(idleTimer);
       const body = await res.text().catch(() => "");
       // Self-heal: a compat endpoint that rejects cache_control gets one retry without it
@@ -231,7 +240,8 @@ export class AnthropicProvider implements Provider {
       if (RETRYABLE_STATUS.has(res.status) && httpAttempt < this.cfg.maxRetries) {
         httpAttempt++;
         const ra = res.headers.get("retry-after");
-        const waitMs = ra ? Math.min(this.cfg.retryMaxDelaySeconds * 1000, Math.max(0, (Number(ra) || 1) * 1000)) : this.retryDelayMs(httpAttempt - 1);
+        const waitMs = ra ? parseRetryAfterMs(ra, this.cfg.retryMaxDelaySeconds * 1000) : this.retryDelayMs(httpAttempt - 1);
+        if (res.status === 429) this.pacer.onRateLimit(continuationScope, waitMs);
         await opts?.onAttempt?.({ type: "retry_scheduled", attempt: wireAttempt, reason: res.status === 429 ? "rate_limited" : "server_error", delayMs: waitMs, maxRetries: this.cfg.maxRetries });
         onDelta?.(`(${res.status === 429 ? "rate limited" : `HTTP ${res.status}`} - retrying in ${Math.round(waitMs / 1000)}s, ${httpAttempt}/${this.cfg.maxRetries})`, "reasoning");
         await sleep(waitMs, signal);
@@ -242,7 +252,8 @@ export class AnthropicProvider implements Provider {
   }
 
   private retryDelayMs(attempt: number): number {
-    return Math.min(this.cfg.retryMaxDelaySeconds, this.cfg.retryBaseDelaySeconds * 2 ** attempt) * 1000;
+    const baseMs = Math.min(this.cfg.retryMaxDelaySeconds, this.cfg.retryBaseDelaySeconds * 2 ** attempt) * 1000;
+    return jitterDelayMs(baseMs);
   }
 }
 

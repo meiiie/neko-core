@@ -16,7 +16,84 @@ const ABS_WORKSPACE_PATH =
   /(?:^|[\s"'`=(])(\/(?:app|home|workspace|data|opt|var\/tmp)\/[A-Za-z0-9._\/+\-]+(?:\.[A-Za-z0-9]{1,12})?)/g;
 
 const CREATE_FILE_PATH =
-  /\b(?:write|create|produce|generate|save|emit|output|build|make|put)\b[^.\n]{0,100}?((?:\/(?:app|home|workspace)\/)?[A-Za-z0-9._\/\-]+\.(?:comp|html?|json|toml|ya?ml|cpp|hpp|cc|rs|txt|py|md|csv|xml|bin|out|sh|js|ts|c|h))/gi;
+  /(?:\b(?:write|create|produce|generate|save|emit|output|build|make|put)\b|(?:^|[\s,;(])(?:ghi|tạo|lưu|xuất)\b)[^.\n]{0,100}?((?:\/(?:app|home|workspace)\/)?[A-Za-z0-9._\/\-]+\.(?:comp|html?|json|toml|ya?ml|cpp|hpp|cc|rs|txt|py|md|csv|xml|bin|out|sh|js|ts|c|h|xlsx|docx|pdf|bak))/gi;
+
+const NEG_LEAD_RE =
+  /(?:(?:không\s+cần|không\s+phải|không\s+được|khong\s+can|khong\s+duoc|không\s+yêu\s+cầu|khong\s+yeu\s+cau|không\s+(?:ghi|tạo|lưu|xuất|tao|luu|xuat)|khong\s+(?:ghi|tao|luu|xuat)|cấm|tránh|đừng|ngoại\s+trừ|trừ|(?:,|;|\(|\band\b|\bbut\b)\s*not\b|\b(?:do\s+not|don't|never|must\s+not|mustn't|should\s+not|shouldn't|no\s+need(?:\s+to)?|avoid|except|excluding)\b)(?:\s+(?:ghi|tạo|lưu|xuất|tao|luu|xuat|write|save|create|output))?)/gi;
+
+const NEG_TRAIL_RE =
+  /^\s*(?:\)\s*)?(?:là\s+|thì\s+)?(?:không\s+cần|không\s+phải|không\s+được|khong\s+can|khong\s+duoc|không\s+được\s+chấm|khong\s+duoc\s+cham|không\s+yêu\s+cầu|\b(?:is\s+not\s+required|are\s+not\s+required|not\s+required|not\s+needed|must\s+not\s+be\s+(?:written|created|saved))\b)/i;
+
+const POS_LEAD_RE =
+  /(?:chỉ\s+(?:cần\s+)?(?:ghi|tạo|lưu|xuất)|nhưng\s+(?:phải\s+|cần\s+)?(?:ghi|tạo|lưu|xuất)|bắt\s+buộc\s+(?:ghi|tạo|lưu|xuất)|(?:^|[\n;.,(]\s*)(?:phải\s+|cần\s+)?(?:ghi|tạo|lưu|xuất)|\b(?:only\s+(?:write|save|create|output)|must\s+(?:write|save|create|output)|write|save|create|output)\b)/gi;
+
+const LIST_SEP_ONLY_RE = /^\s*(?:,|và|va|hoặc|hoac|hay|and|or|\/|\(\s*(?:hoặc|hoac|hay|or))\s*$/i;
+const TRAILING_WRITE_VERB_RE = /(?:ghi|tạo|lưu|xuất|tao|luu|xuat|write|save|create|output)\s*$/i;
+const ANY_PATH_OCC_RE =
+  /[`"']((?:\/(?:app|home|workspace|data|opt|var\/tmp)\/[^`"'\n<>|]+)|(?:[A-Za-z0-9._\/\-]+\.(?:comp|html?|json|toml|ya?ml|cpp|hpp|cc|rs|txt|py|md|csv|xml|bin|out|sh|js|ts|c|h|xlsx|docx|pdf|bak)))[`"']|((?:\/(?:app|home|workspace|data|opt|var\/tmp)\/[^\s`'"<>(),;:!?]+)|(?:[A-Za-z0-9._\/\-]+\.(?:comp|html?|json|toml|ya?ml|cpp|hpp|cc|rs|txt|py|md|csv|xml|bin|out|sh|js|ts|c|h|xlsx|docx|pdf|bak)))/gi;
+
+/** Remove explicitly negated deliverable path occurrences per sentence while preserving positive/non-action clauses. */
+function stripNegatedArtifactOccurrences(instruction: string): string {
+  const sentences = instruction.split(/(?:\n+|;\s*|\.(?=\s|$))+/);
+  const kept: string[] = [];
+  for (const sent of sentences) {
+    if (!sent.trim()) continue;
+    ANY_PATH_OCC_RE.lastIndex = 0;
+    const occs = [...sent.matchAll(ANY_PATH_OCC_RE)];
+    if (!occs.length) {
+      kept.push(sent);
+      continue;
+    }
+    let prevPos: boolean | null = null;
+    const negSpans: Array<readonly [number, number]> = [];
+    for (let i = 0; i < occs.length; i++) {
+      const match = occs[i]!;
+      const start = match.index ?? 0;
+      const end = start + match[0].length;
+      const leadStart = i > 0 ? ((occs[i - 1]!.index ?? 0) + occs[i - 1]![0].length) : 0;
+      const trailEnd = i + 1 < occs.length ? (occs[i + 1]!.index ?? sent.length) : sent.length;
+      const leadText = sent.slice(leadStart, start);
+      const trailText = sent.slice(end, trailEnd);
+
+      let lastNeg = -1;
+      NEG_LEAD_RE.lastIndex = 0;
+      for (const mn of leadText.matchAll(NEG_LEAD_RE)) {
+        lastNeg = (mn.index ?? 0) + mn[0].length;
+      }
+      let lastPos = -1;
+      POS_LEAD_RE.lastIndex = 0;
+      for (const mp of leadText.matchAll(POS_LEAD_RE)) {
+        lastPos = (mp.index ?? 0) + mp[0].length;
+      }
+
+      const trailingNeg = NEG_TRAIL_RE.test(trailText)
+        && (i + 1 === occs.length || !TRAILING_WRITE_VERB_RE.test(trailText));
+
+      let isPos: boolean;
+      if (trailingNeg) isPos = false;
+      else if (lastNeg >= 0 && (lastPos < 0 || lastNeg >= lastPos)) isPos = false;
+      else if (lastPos >= 0) isPos = true;
+      else if (prevPos !== null && LIST_SEP_ONLY_RE.test(leadText)) isPos = prevPos;
+      else isPos = true;
+
+      prevPos = isPos;
+      if (!isPos) negSpans.push([start, end]);
+    }
+    if (!negSpans.length) {
+      kept.push(sent);
+    } else if (negSpans.length < occs.length) {
+      let rebuilt = "";
+      let cursor = 0;
+      for (const [ns, ne] of negSpans) {
+        rebuilt += sent.slice(cursor, ns);
+        cursor = ne;
+      }
+      rebuilt += sent.slice(cursor);
+      kept.push(rebuilt);
+    }
+  }
+  return kept.join("\n");
+}
 
 const REDIRECT_OUT =
   /(?:(?:>{1,2})\s*)((?:\/(?:app|home|workspace)\/)?[A-Za-z0-9._\/\-]+\.(?:html?|txt|json|csv|out|log|comp))/gi;
@@ -49,9 +126,11 @@ function nearProvided(text: string, path: string): boolean {
   return PROVIDED_WINDOW.test(window);
 }
 
-/** Explicit deliverable paths named by the instruction (rule-based elision; no LLM). */
+/** Explicit deliverable paths named by the instruction (rule-based polarity-aware elision; no LLM). */
 export function extractRequiredArtifactPaths(instruction: string): string[] {
-  const text = String(instruction ?? "");
+  const rawText = String(instruction ?? "");
+  if (!rawText.trim()) return [];
+  const text = stripNegatedArtifactOccurrences(rawText);
   if (!text.trim()) return [];
   const found = new Set<string>();
 

@@ -55,4 +55,26 @@ describe("required artifact extraction (rule-based, task-id-free)", () => {
     expect(tip).toContain("/app/gates.txt");
     expect(extractMentionedVerifierCommands("run check.py and /app/sim 208").length).toBeGreaterThan(0);
   });
+
+  test("handles Vietnamese and English mixed positive and negative artifact clauses without false erasure", () => {
+    const viMixed = "Lưu báo cáo tại /app/output/final.json, không cần tạo /app/output/draft.json hay /app/output/tmp.csv.";
+    const viPaths = extractRequiredArtifactPaths(viMixed);
+    expect(viPaths).toContain("/app/output/final.json");
+    expect(viPaths).not.toContain("/app/output/draft.json");
+    expect(viPaths).not.toContain("/app/output/tmp.csv");
+
+    const viNonActionNegation = "Ghi kết quả không làm tròn vào /app/output/score.json.";
+    expect(extractRequiredArtifactPaths(viNonActionNegation)).toContain("/app/output/score.json");
+
+    const viGroupedNeg = "Không cần ghi /app/output/a.json, /app/output/b.csv và /app/output/c.txt.";
+    const grouped = extractRequiredArtifactPaths(viGroupedNeg);
+    expect(grouped).not.toContain("/app/output/a.json");
+    expect(grouped).not.toContain("/app/output/b.csv");
+    expect(grouped).not.toContain("/app/output/c.txt");
+
+    const enMixed = "Write /app/output/report.csv only, do not create /app/output/backup.csv.";
+    const enPaths = extractRequiredArtifactPaths(enMixed);
+    expect(enPaths).toContain("/app/output/report.csv");
+    expect(enPaths).not.toContain("/app/output/backup.csv");
+  });
 });
