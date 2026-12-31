@@ -134,6 +134,7 @@ function Trace-Host([string]$message) {
 $cr = New-Object System.Windows.Automation.CacheRequest
 foreach ($p in @(
   $A::NameProperty, $A::ControlTypeProperty, $A::BoundingRectangleProperty, $A::IsEnabledProperty, $A::IsPasswordProperty,
+  $A::HasKeyboardFocusProperty, $A::RuntimeIdProperty,
   $A::IsInvokePatternAvailableProperty, $A::IsValuePatternAvailableProperty, $A::IsTogglePatternAvailableProperty,
   $A::IsSelectionItemPatternAvailableProperty, $A::IsExpandCollapsePatternAvailableProperty
 )) { $cr.Add($p) }
@@ -185,6 +186,87 @@ function Get-SafeElementText($element, [int]$limit = 2000) {
     }
   } catch {}
   return $null
+}
+
+function Get-WindowIdentity($root) {
+  if (-not $root) { return $null }
+  $hwndVal = 0
+  try { $hwndVal = [int64]$root.Current.NativeWindowHandle } catch { return $null }
+  if ($hwndVal -le 0) { return $null }
+  $procId = 0
+  try { $procId = [int]$root.Current.ProcessId } catch {}
+  $procStart = ''
+  if ($procId -gt 0) {
+    try {
+      $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
+      if ($proc) { $procStart = [string]$proc.StartTime.ToFileTimeUtc() }
+    } catch {}
+  }
+  $rectArr = $null
+  try {
+    $wr = $root.Current.BoundingRectangle
+    if ((Test-FiniteRect $wr) -and $wr.Width -gt 0 -and $wr.Height -gt 0) {
+      $rectArr = @([int]$wr.X, [int]$wr.Y, [int]$wr.Width, [int]$wr.Height)
+    }
+  } catch {}
+  return @{
+    hwnd = ('0x' + $hwndVal.ToString('X8'))
+    pid = [int]$procId
+    processStart = $procStart
+    title = [string]$root.Current.Name
+    rect = $rectArr
+  }
+}
+
+function Resolve-BoundTargetRoot($request, [bool]$isInputAction) {
+  if ($request.targetHwnd) {
+    $hex = ([string]$request.targetHwnd) -replace '^0x', ''
+    $hwndVal = [int64]::Parse($hex, [System.Globalization.NumberStyles]::HexNumber)
+    $hwnd = [IntPtr]$hwndVal
+    $el = $null
+    try { $el = $A::FromHandle($hwnd) } catch { $el = $null }
+    if (-not $el) {
+      throw 'bound target window is closed or no longer valid'
+    }
+    $livePid = 0
+    try { $livePid = [int]$el.Current.ProcessId } catch { throw 'bound target window is closed or no longer valid' }
+    if ($null -ne $request.targetPid -and $livePid -ne [int]$request.targetPid) {
+      throw 'bound target window PID changed (recycled HWND)'
+    }
+    if ($request.targetProcessStart) {
+      $liveStart = ''
+      try {
+        $proc = Get-Process -Id $livePid -ErrorAction SilentlyContinue
+        if ($proc) { $liveStart = [string]$proc.StartTime.ToFileTimeUtc() }
+      } catch {}
+      if ($liveStart -ne [string]$request.targetProcessStart) {
+        throw 'bound target window process creation time changed (recycled HWND)'
+      }
+    }
+    return $el
+  }
+  if ($request.strictWindowMatch -eq $true -and $request.window) {
+    $sel = [string]$request.window
+    $visible = @($A::RootElement.FindAll($TS::Children, $TrueC) | Where-Object {
+      $n = $_.Current.Name
+      $r = $_.Current.BoundingRectangle
+      $n -and (Test-FiniteRect $r) -and $r.Width -gt 0 -and $r.Height -gt 0 -and ($n -like "*$sel*")
+    })
+    if ($visible.Count -eq 0) { throw "no visible window matched selector '$sel'" }
+    $exact = @($visible | Where-Object { $_.Current.Name -eq $sel })
+    if ($exact.Count -eq 1) { return $exact[0] }
+    if ($visible.Count -gt 1) { throw "ambiguous window selector '$sel' matched $($visible.Count) visible windows; provide a more specific title" }
+    return $visible[0]
+  }
+  if ($isInputAction) { return (Get-InputTargetRoot ([string]$request.window)) }
+  return (Get-TargetRoot ([string]$request.window))
+}
+
+function Find-ByRuntimeId($root, $runtimeId) {
+  $rid = [int[]]@($runtimeId | ForEach-Object { [int]$_ })
+  if (-not $rid -or $rid.Length -eq 0) { return $null }
+  $cond = New-Object System.Windows.Automation.PropertyCondition($A::RuntimeIdProperty, $rid)
+  return $root.FindFirst($TS::Descendants, $cond)
 }
 
 function Get-TargetRoot([string]$window) {
@@ -584,28 +666,36 @@ public static class NekoPrivacyMask {
   $script:captureReady = $true
 }
 
-function Invoke-Capture([string]$path, [int]$width = 768) {
+function Invoke-Capture([string]$path, [int]$width = 768, [int]$jpegQuality = 75) {
   if (-not $path -or $path.Length -gt 4096) { throw 'invalid capture path' }
   if ($width -lt 160 -or $width -gt 2048) { throw 'capture width must be 160..2048' }
   Initialize-Capture
   $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
   if ($bounds.Width -le 0 -or $bounds.Height -le 0) { throw 'virtual desktop has invalid bounds' }
-  $height = [Math]::Max(1, [int][Math]::Round($bounds.Height * $width / $bounds.Width))
-  $scale = [double]$width / $bounds.Width
+  $targetW = [Math]::Min($width, $bounds.Width)
+  $height = [Math]::Max(1, [int][Math]::Round($bounds.Height * $targetW / $bounds.Width))
+  $scale = [double]$targetW / $bounds.Width
   $full = New-Object System.Drawing.Bitmap $bounds.Width,$bounds.Height
-  $small = New-Object System.Drawing.Bitmap $width,$height
+  $small = New-Object System.Drawing.Bitmap $targetW,$height
   try {
     $graphics = [System.Drawing.Graphics]::FromImage($full)
     try { $graphics.CopyFromScreen($bounds.Left,$bounds.Top,0,0,$full.Size,[System.Drawing.CopyPixelOperation]::SourceCopy) }
     finally { $graphics.Dispose() }
     [void][NekoPrivacyMask]::MaskSensitiveWindows($full, $bounds.Left, $bounds.Top)
     $graphics = [System.Drawing.Graphics]::FromImage($small)
-    try { $graphics.DrawImage($full,0,0,$width,$height) }
+    try {
+      $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+      $graphics.DrawImage($full,0,0,$targetW,$height)
+    }
     finally { $graphics.Dispose() }
     $delta = [NekoFrameDelta]::Analyze($small,$scale,$bounds.Left,$bounds.Top)
-    $small.Save($path,[System.Drawing.Imaging.ImageFormat]::Gif)
+    if ($path -match '\.jpe?g$') {
+      $small.Save($path, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+    } else {
+      $small.Save($path,[System.Drawing.Imaging.ImageFormat]::Gif)
+    }
     $roundedScale = [Math]::Round($scale,4).ToString([Globalization.CultureInfo]::InvariantCulture)
-    return "saved $path  view=${width}x${height}  screen=$($bounds.Width)x$($bounds.Height)  origin=$($bounds.Left),$($bounds.Top)  scale=$roundedScale  capture=gdi  $delta"
+    return "saved $path  view=${targetW}x${height}  screen=$($bounds.Width)x$($bounds.Height)  origin=$($bounds.Left),$($bounds.Top)  scale=$roundedScale  capture=gdi  $delta"
   } finally {
     $full.Dispose(); $small.Dispose()
   }
@@ -739,10 +829,15 @@ function Invoke-UiaRequest($request) {
   }
   if ($action -eq 'screenshot') {
     $width = if ($request.width) { [int]$request.width } else { 768 }
-    return Invoke-Capture ([string]$request.capturePath) $width
+    $jpegQuality = if ($null -ne $request.jpegQuality) { [int]$request.jpegQuality } else { 75 }
+    return Invoke-Capture ([string]$request.capturePath) $width $jpegQuality
   }
   $inputActions = @('click', 'stroke', 'type', 'key', 'scroll')
-  $root = if ($action -in $inputActions) { Get-InputTargetRoot ([string]$request.window) } else { Get-TargetRoot ([string]$request.window) }
+  if ($request.targetHwnd -or ($request.strictWindowMatch -eq $true -and $request.window)) {
+    $root = Resolve-BoundTargetRoot $request ($action -in $inputActions)
+  } else {
+    $root = if ($action -in $inputActions) { Get-InputTargetRoot ([string]$request.window) } else { Get-TargetRoot ([string]$request.window) }
+  }
   if (-not $root) { throw '(no target window)' }
   $name = [string]$request.name
   $value = [string]$request.value
@@ -760,16 +855,18 @@ function Invoke-UiaRequest($request) {
 
   switch ($action) {
     'list' {
+      $includeGeo = ($request.includeGeometry -is [bool]) -and $request.includeGeometry
       $lines = New-Object 'System.Collections.Generic.List[string]'
       $lines.Add('WINDOW: ' + $root.Current.Name)
+      $geoElements = if ($includeGeo) { New-Object 'System.Collections.Generic.List[object]' } else { $null }
       $keep = @('Button', 'Edit', 'Document', 'MenuItem', 'CheckBox', 'RadioButton', 'ComboBox', 'Hyperlink', 'TabItem', 'ListItem', 'Slider', 'SplitButton', 'Menu', 'Custom')
       $count = 0
+      $truncated = $false
       foreach ($element in (Get-AllControls $root)) {
-        if ($count -ge $max) { break }
         $cached = $element.Cached
         $type = $cached.ControlType.ProgrammaticName -replace 'ControlType.', ''
         $label = $cached.Name
-        if (-not $label -or $label.Length -gt 60) { continue }
+        if (-not $label -or $label.Length -gt $(if ($includeGeo) { 120 } else { 60 })) { continue }
         $rect = $cached.BoundingRectangle
         if ($null -eq $rect -or [double]::IsInfinity([double]$rect.X) -or [double]::IsNaN([double]$rect.X) -or [double]::IsInfinity([double]$rect.Y) -or [double]::IsNaN([double]$rect.Y) -or [double]::IsInfinity([double]$rect.Width) -or [double]::IsNaN([double]$rect.Width) -or [double]::IsInfinity([double]$rect.Height) -or [double]::IsNaN([double]$rect.Height) -or $rect.Width -le 0 -or $rect.Height -le 0) { continue }
         $verb = $null
@@ -780,10 +877,50 @@ function Invoke-UiaRequest($request) {
                 $element.GetCachedPropertyValue($A::IsExpandCollapsePatternAvailableProperty)) { $verb = 'invoke' }
         if (-not $verb -and $keep -notcontains $type) { continue }
         if (-not $verb) { $verb = if ($inputPolicy -eq 'background') { 'needs_interaction' } else { 'invoke' } }
+        if ($count -ge $max) {
+          $truncated = $true
+          break
+        }
         $x = [int]($rect.X + $rect.Width / 2)
         $y = [int]($rect.Y + $rect.Height / 2)
         $lines.Add("[$type] '$label' ($verb) -> $x,$y")
         $count++
+        if ($includeGeo) {
+          $rid = $null
+          try {
+            $rawRid = $element.GetCachedPropertyValue($A::RuntimeIdProperty)
+            if ($rawRid) { $rid = @($rawRid | ForEach-Object { [int]$_ }) }
+          } catch {}
+          $isEnabled = $true
+          try { $isEnabled = [bool]$cached.IsEnabled } catch {}
+          $isPassword = $false
+          try { $isPassword = [bool]$cached.IsPassword } catch {}
+          $isFocused = $false
+          try { $isFocused = [bool]$cached.HasKeyboardFocus } catch {}
+          $geoElements.Add(@{
+            id = $count
+            runtimeId = $rid
+            type = $type
+            name = $label
+            verb = $verb
+            rect = @([int]$rect.X, [int]$rect.Y, [int]$rect.Width, [int]$rect.Height)
+            enabled = $isEnabled
+            password = $isPassword
+            focused = $isFocused
+          })
+        }
+      }
+      if ($includeGeo) {
+        $winIdentity = Get-WindowIdentity $root
+        if (-not $winIdentity) {
+          $winIdentity = @{ hwnd = ''; pid = 0; processStart = ''; title = [string]$root.Current.Name; rect = $null }
+        }
+        $script:lastGeometry = @{
+          version = 1
+          window = $winIdentity
+          truncated = $truncated
+          elements = @($geoElements.ToArray())
+        }
       }
       $lines.Add("($count elements; act by name)")
       return $lines.ToArray()
@@ -844,9 +981,18 @@ function Invoke-UiaRequest($request) {
       return "name '$name' present (no value/toggle pattern)"
     }
     'setvalue' {
-      if (-not $name) { throw "computer setvalue needs 'name'" }
-      $element = Find-ByName $root $name
-      if (-not $element) { throw "not found: $name" }
+      $element = $null
+      if ($request.runtimeId -and @($request.runtimeId).Count -gt 0) {
+        $element = Find-ByRuntimeId $root $request.runtimeId
+        if (-not $element) { throw "stale target: runtimeId no longer exists in bound window" }
+        if (-not $name) { try { $name = [string]$element.Current.Name } catch { $name = 'element' } }
+      } else {
+        if (-not $name) { throw "computer setvalue needs 'name'" }
+        $element = Find-ByName $root $name
+        if (-not $element) { throw "not found: $name" }
+      }
+      if (Test-IsPasswordElement $element) { throw "takeover: refusing to automate password field '$name'" }
+      try { if ($null -ne $element.Current -and $null -ne $element.Current.IsEnabled -and -not [bool]$element.Current.IsEnabled) { throw "element '$name' is disabled" } } catch [System.Exception] { if ($_.Exception.Message -like '*is disabled*') { throw } }
       $vp = Get-Pattern $element ([System.Windows.Automation.ValuePattern]::Pattern)
       if (-not $vp) {
         if ($inputPolicy -eq 'background') { throw "needs_interaction: no ValuePattern on: $name; background policy cannot type into this control" }
@@ -883,9 +1029,17 @@ function Invoke-UiaRequest($request) {
       return "set+VERIFIED '$name' = '$value'"
     }
     'toggle' {
-      if (-not $name) { throw "computer toggle needs 'name'" }
-      $element = Find-ByName $root $name
-      if (-not $element) { throw "not found: $name" }
+      $element = $null
+      if ($request.runtimeId -and @($request.runtimeId).Count -gt 0) {
+        $element = Find-ByRuntimeId $root $request.runtimeId
+        if (-not $element) { throw "stale target: runtimeId no longer exists in bound window" }
+        if (-not $name) { try { $name = [string]$element.Current.Name } catch { $name = 'element' } }
+      } else {
+        if (-not $name) { throw "computer toggle needs 'name'" }
+        $element = Find-ByName $root $name
+        if (-not $element) { throw "not found: $name" }
+      }
+      try { if ($null -ne $element.Current -and $null -ne $element.Current.IsEnabled -and -not [bool]$element.Current.IsEnabled) { throw "element '$name' is disabled" } } catch [System.Exception] { if ($_.Exception.Message -like '*is disabled*') { throw } }
       $tp = Get-Pattern $element ([System.Windows.Automation.TogglePattern]::Pattern)
       if (-not $tp) {
         if ($inputPolicy -eq 'background') { throw "needs_interaction: no TogglePattern on: $name" }
@@ -908,9 +1062,17 @@ function Invoke-UiaRequest($request) {
       return "toggled+VERIFIED '$name': $before -> $after"
     }
     'invoke' {
-      if (-not $name) { throw "computer invoke needs 'name'" }
-      $element = Find-ByName $root $name
-      if (-not $element) { throw "not found: $name" }
+      $element = $null
+      if ($request.runtimeId -and @($request.runtimeId).Count -gt 0) {
+        $element = Find-ByRuntimeId $root $request.runtimeId
+        if (-not $element) { throw "stale target: runtimeId no longer exists in bound window" }
+        if (-not $name) { try { $name = [string]$element.Current.Name } catch { $name = 'element' } }
+      } else {
+        if (-not $name) { throw "computer invoke needs 'name'" }
+        $element = Find-ByName $root $name
+        if (-not $element) { throw "not found: $name" }
+      }
+      try { if ($null -ne $element.Current -and $null -ne $element.Current.IsEnabled -and -not [bool]$element.Current.IsEnabled) { throw "element '$name' is disabled" } } catch [System.Exception] { if ($_.Exception.Message -like '*is disabled*') { throw } }
       if ($request.presence -and $inputPolicy -eq 'foreground') {
         $elRect = $element.Current.BoundingRectangle
         $finite = ($null -ne $elRect) -and -not ([double]::IsInfinity([double]$elRect.X) -or [double]::IsNaN([double]$elRect.X) -or [double]::IsInfinity([double]$elRect.Y) -or [double]::IsNaN([double]$elRect.Y) -or [double]::IsInfinity([double]$elRect.Width) -or [double]::IsNaN([double]$elRect.Width) -or [double]::IsInfinity([double]$elRect.Height) -or [double]::IsNaN([double]$elRect.Height))
@@ -920,8 +1082,9 @@ function Invoke-UiaRequest($request) {
           Assert-AgentPresence $request 'invoke' -1 -1 $inputPolicy
         }
       }
+      $strictPrivate = ($request.strictPrivate -is [bool]) -and $request.strictPrivate
       $beforeTree = Get-TreeSignature $root
-      $beforeWindows = Get-WindowSignature
+      $beforeWindows = if ($strictPrivate) { $null } else { Get-WindowSignature }
       $did = $null
       $ip = Get-Pattern $element ([System.Windows.Automation.InvokePattern]::Pattern)
       if ($ip) { $ip.Invoke(); $did = 'invoked' }
@@ -945,7 +1108,7 @@ function Invoke-UiaRequest($request) {
         }
       }
       if (-not $did) {
-        if ($inputPolicy -eq 'background') { throw "needs_interaction: no supported UIA invoke pattern on: $name; background policy cannot fall back to a mouse click" }
+        if ($inputPolicy -eq 'background' -or $request.noPhysicalFallback -eq $true) { throw "needs_interaction: no supported UIA invoke pattern on: $name; background policy cannot fall back to a mouse click" }
         $rect = $element.Current.BoundingRectangle
         if ($null -eq $rect -or [double]::IsInfinity([double]$rect.X) -or [double]::IsNaN([double]$rect.X) -or [double]::IsInfinity([double]$rect.Y) -or [double]::IsNaN([double]$rect.Y) -or [double]::IsInfinity([double]$rect.Width) -or [double]::IsNaN([double]$rect.Width) -or [double]::IsInfinity([double]$rect.Height) -or [double]::IsNaN([double]$rect.Height) -or $rect.Width -le 0 -or $rect.Height -le 0) {
           throw "invoke fallback failed: '$name' has no visible on-screen rectangle (restore/activate window first)"
@@ -960,10 +1123,10 @@ function Invoke-UiaRequest($request) {
       }
       Start-Sleep -Milliseconds 140
       $afterTree = Get-TreeSignature $root
-      $afterWindows = Get-WindowSignature
+      $afterWindows = if ($strictPrivate) { $null } else { Get-WindowSignature }
       $added = @($afterTree | Where-Object { -not $beforeTree.Contains($_) })
       $removed = @($beforeTree | Where-Object { -not $afterTree.Contains($_) })
-      $newWindows = @($afterWindows | Where-Object { -not $beforeWindows.Contains($_) })
+      $newWindows = if ($strictPrivate) { @() } else { @($afterWindows | Where-Object { -not $beforeWindows.Contains($_) }) }
       $lines = New-Object 'System.Collections.Generic.List[string]'
       $lines.Add("${did}: $name")
       if ($newWindows.Count) { $lines.Add('  + NEW WINDOW: ' + ($newWindows -join '; ')) }
@@ -1098,18 +1261,22 @@ function Invoke-UiaRequest($request) {
 }
 
 function Send-Response($response) {
-  [Console]::Out.WriteLine(($response | ConvertTo-Json -Compress -Depth 4))
+  [Console]::Out.WriteLine(($response | ConvertTo-Json -Compress -Depth 8))
   [Console]::Out.Flush()
 }
 
+$script:lastGeometry = $null
 while (($line = [Console]::In.ReadLine()) -ne $null) {
   $id = 0
+  $script:lastGeometry = $null
   try {
     if ($line.Length -gt 100000) { throw 'request too large' }
     $request = $line | ConvertFrom-Json
     $id = [int]$request.id
     $output = @(Invoke-UiaRequest $request) -join "`n"
-    Send-Response @{ id = $id; ok = $true; output = $output; pid = $PID }
+    $resp = @{ id = $id; ok = $true; output = $output; pid = $PID }
+    if ($null -ne $script:lastGeometry) { $resp['geometry'] = $script:lastGeometry }
+    Send-Response $resp
   } catch {
     Send-Response @{ id = $id; ok = $false; error = $_.Exception.Message; pid = $PID }
   }

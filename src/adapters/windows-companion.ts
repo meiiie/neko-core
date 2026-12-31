@@ -23,6 +23,7 @@ import type {
   LiveGuideAnnotation,
   LiveRect,
   LiveSessionState,
+  LiveStepTiming,
 } from "../core/live-ports.ts";
 import { terminalSafeText } from "../shared/terminal-text.ts";
 import { minimalWindowsSystemEnv, resolveWindowsSystemExecutable } from "../shared/windows-system.ts";
@@ -40,6 +41,7 @@ export interface CompanionCallbacks {
   onModeChange?: (mode: LiveMode) => void;
   onInterrupt?: (reason: "stop" | "double_esc" | "takeover") => void;
   onClearGuide?: () => void;
+  onPinToggle?: () => void;
   onVoiceToggle?: () => void;
   onClosed?: () => void;
 }
@@ -61,9 +63,11 @@ type CompanionOutboundMessage =
   | { readonly type: "highlight"; readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly label: string; readonly stepNumber: number }
   | { readonly type: "arrow"; readonly x1: number; readonly y1: number; readonly x2: number; readonly y2: number; readonly label: string; readonly stepNumber: number }
   | { readonly type: "clear" }
-  | { readonly type: "window"; readonly title: string; readonly rect: LiveRect | null }
+  | { readonly type: "window"; readonly title: string; readonly rect: LiveRect | null; readonly privateScope?: boolean }
   | { readonly type: "cursor"; readonly x: number; readonly y: number; readonly label: string; readonly pulse: boolean }
   | { readonly type: "drive"; readonly active: boolean }
+  | { readonly type: "pin_state"; readonly title: string }
+  | { readonly type: "timing"; readonly summary: string }
   | { readonly type: "voice_state"; readonly active: boolean }
   | { readonly type: "partial_transcript"; readonly text: string }
   | { readonly type: "focus_composer" }
@@ -238,6 +242,8 @@ export class WindowsLiveCompanion implements LiveCompanionHost {
     } else if (event === "clear_guide") {
       this.clearGuide();
       this.callbacks.onClearGuide?.();
+    } else if (event === "pin_toggle") {
+      this.callbacks.onPinToggle?.();
     } else if (event === "voice_toggle") {
       this.callbacks.onVoiceToggle?.();
     } else if ((event === "confirm_reply" || event === "consent_reply") && isText(data.requestId) && isBool(data.approved)) {
@@ -308,8 +314,22 @@ export class WindowsLiveCompanion implements LiveCompanionHost {
     this.sendTo(this.guide, { type: "clear" });
   }
 
-  setActiveWindow(title: string, rect?: LiveRect): void {
-    this.sendTo(this.guide, { type: "window", title, rect: rect ?? null });
+  setActiveWindow(title: string, rect?: LiveRect, privateScope = false): void {
+    this.sendTo(this.guide, { type: "window", title, rect: rect ?? null, privateScope });
+  }
+
+  setPinnedWindow(title: string | null): void {
+    this.sendTo(this.hud, { type: "pin_state", title: title ?? "" });
+  }
+
+  showTiming(timing: LiveStepTiming, source: "instant" | "planner"): void {
+    const parts: string[] = [];
+    if (source === "instant") parts.push("instant");
+    parts.push(`obs ${Math.round(timing.observeMs)}ms`);
+    if (timing.firstTokenMs !== undefined) parts.push(`ttft ${Math.round(timing.firstTokenMs)}ms`);
+    if (timing.execMs !== undefined) parts.push(`act ${Math.round(timing.execMs)}ms`);
+    if (timing.readbackMs !== undefined) parts.push(`verify ${Math.round(timing.readbackMs)}ms`);
+    this.sendTo(this.hud, { type: "timing", summary: parts.join(" · ") });
   }
 
   moveAgentCursor(x: number, y: number, label: string, pulse = false): void {
@@ -431,6 +451,16 @@ export class TerminalLiveCompanion implements LiveCompanionHost {
     this.log("  [guide] cleared");
   }
   setActiveWindow(): void {}
+  setPinnedWindow(title: string | null): void {
+    this.log(title ? `[live] pinned private window: ${terminalSafeText(title)}` : "[live] unpinned private window");
+  }
+  showTiming(timing: LiveStepTiming, source: "instant" | "planner"): void {
+    const parts = [source === "instant" ? "instant" : "planner", `obs=${Math.round(timing.observeMs)}ms`];
+    if (timing.firstTokenMs !== undefined) parts.push(`ttft=${Math.round(timing.firstTokenMs)}ms`);
+    if (timing.execMs !== undefined) parts.push(`act=${Math.round(timing.execMs)}ms`);
+    if (timing.readbackMs !== undefined) parts.push(`verify=${Math.round(timing.readbackMs)}ms`);
+    this.log(`  [timing] ${parts.join(" ")}`);
+  }
   moveAgentCursor(): void {}
   setDriveActive(): void {}
   setVoiceActive(active: boolean): void {

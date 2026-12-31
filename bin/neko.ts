@@ -108,8 +108,9 @@ interface Args {
   files?: string[];
   followup?: string;
   dryRun: boolean;
-  /** `neko live`: mode, optional browser voice bridge, locale, and pre-consent flag. */
+  /** `neko live`: mode, optional private window selector, browser voice bridge, locale, and pre-consent flag. */
   liveMode?: string;
+  privateWindow?: string;
   voice: boolean;
   lang?: string;
   yes: boolean;
@@ -147,6 +148,7 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--followup") args.followup = argv[++i];
     else if (a === "--dry-run") args.dryRun = true;
     else if (a === "--mode") args.liveMode = argv[++i];
+    else if (a === "--private") args.privateWindow = argv[++i];
     else if (a === "--voice") args.voice = true;
     else if (a === "--lang") args.lang = argv[++i];
     else if (a === "--yes" || a === "-y") args.yes = true;
@@ -344,6 +346,7 @@ Options:
   --followup <id>    (oracle) continue an earlier consultation
   --dry-run          (oracle|live) preview actions without sending or executing
   --mode <m>         (live) guide (default) | background | dry-run | drive (drive needs foreground policy)
+  --private <app>    (live) bind Neko Live to one visible window (UIA-only, no desktop screenshots)
   --voice            (live) start optional Vietnamese/English browser speech recognition bridge
   --lang <locale>    (live) speech recognition locale: vi-VN (default) or en-US
   --yes, -y          (live) pre-confirm initial screen-observation disclosure (always-ask safety gates stay active)
@@ -1746,6 +1749,7 @@ async function cmdLive(args: Args): Promise<number> {
   const initialTask = (args.taskIds?.join(" ") || args.positionals.join(" ")).trim();
   const runtime = new NekoLiveRuntime(cfg, {
     mode: rawMode,
+    privateWindow: args.privateWindow,
     voice: args.voice,
     voiceLang,
     preConsented: args.yes,

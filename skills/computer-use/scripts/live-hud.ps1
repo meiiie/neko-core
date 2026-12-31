@@ -128,32 +128,34 @@ function Emit-HudEvent([hashtable]$payload) {
 }
 
 $script:S = @{
-  brand = "NEKO LIVE"
+  brand = "NEKO"
   status_idle = "Ready"
   status_observing = "Observing..."
   status_streaming = "Thinking..."
   status_executing = "Working..."
   status_verifying = "Verifying..."
-  status_awaiting = "Awaiting confirmation"
+  status_awaiting = "Confirm?"
   status_paused = "Paused"
   status_stopped = "Stopped"
   status_completed = "Done"
-  status_failed = "Needs attention"
+  status_failed = "Attention"
   mode_guide = "Guide"
-  mode_background = "Background"
-  mode_dry_run = "Dry-run"
+  mode_background = "Bg"
+  mode_dry_run = "Dry"
   mode_drive = "Drive"
-  placeholder = "Ask Neko, type a task, or press Win+H to speak..."
+  placeholder = "Ask Neko, run instant commands, or press Win+H to speak..."
   btn_stop = "Stop"
   btn_clear = "Clear"
+  btn_pin = "Pin"
+  btn_pinned = "Pinned"
   btn_mic = "Mic"
-  btn_mic_on = "Listening"
+  btn_mic_on = "Live"
   btn_send = "Send"
   btn_allow = "Confirm"
   btn_deny = "Deny"
   confirm_title = "Action requires confirmation"
   consent_title = "Share screen with Neko Live"
-  hint_footer = "Double-Esc: stop now | Win+H: voice typing | Drag top bar to move"
+  hint_footer = "Esc x2: stop | Ctrl+Alt+N: summon | Win+H: voice"
 }
 $i18nPath = Join-Path $PSScriptRoot 'live-hud.i18n.txt'
 if (Test-Path $i18nPath) {
@@ -189,8 +191,8 @@ $fUiBold = New-Object System.Drawing.Font("Segoe UI", 8.5, [System.Drawing.FontS
 $fInput = New-Object System.Drawing.Font("Segoe UI", 10.0, [System.Drawing.FontStyle]::Regular)
 $fSmall = New-Object System.Drawing.Font("Segoe UI", 8.0, [System.Drawing.FontStyle]::Regular)
 
-$hudWidth = 700
-$pad = 14
+$hudWidth = 580
+$pad = 12
 $innerW = $hudWidth - ($pad * 2)
 
 $form = New-Object NekoLiveHudForm
@@ -202,11 +204,11 @@ $form.StartPosition = 'Manual'
 $form.BackColor = $cBg
 $form.Opacity = 0.96
 $form.Width = $hudWidth
-$form.Height = 128
+$form.Height = 100
 
 $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-$locX = [int][Math]::Max($wa.Left + 16, $wa.Left + [int](($wa.Width - $hudWidth) / 2))
-$locY = [int]($wa.Top + 18)
+$locX = [int][Math]::Max($wa.Left + 12, $wa.Left + [int](($wa.Width - $hudWidth) / 2))
+$locY = [int]($wa.Top + 14)
 $form.Location = New-Object System.Drawing.Point($locX, $locY)
 
 $script:dotColor = $cEmerald
@@ -218,7 +220,7 @@ $form.Add_Paint({
   $g.DrawRectangle($pen, 1, 1, $form.Width - 3, $form.Height - 3)
   $pen.Dispose()
   $dotBr = New-Object System.Drawing.SolidBrush $script:dotColor
-  $g.FillEllipse($dotBr, $pad, 19, 10, 10)
+  $g.FillEllipse($dotBr, $pad, 17, 9, 9)
   $dotBr.Dispose()
 })
 
@@ -237,32 +239,33 @@ function New-FlatBtn([string]$text, [int]$x, [int]$y, [int]$w, [int]$h, $bg, $fg
   return $b
 }
 
-# Top bar controls
+# Compact Skydive/Freefall top pill bar (580px, symmetric 12px padding)
 $lblBrand = New-Object System.Windows.Forms.Label
 $lblBrand.Text = $script:S.brand
 $lblBrand.ForeColor = $cCyan
 $lblBrand.BackColor = $cBg
 $lblBrand.Font = $fBrand
 $lblBrand.AutoSize = $true
-$lblBrand.Location = New-Object System.Drawing.Point(($pad + 16), 14)
+$lblBrand.Location = New-Object System.Drawing.Point(24, 13)
 
 $lblStatus = New-Object System.Windows.Forms.Label
 $lblStatus.Text = $script:S.status_idle
 $lblStatus.ForeColor = $cMuted
 $lblStatus.BackColor = $cBg
-$lblStatus.Font = $fUi
+$lblStatus.Font = $fSmall
 $lblStatus.AutoSize = $false
-$lblStatus.Size = New-Object System.Drawing.Size(130, 20)
-$lblStatus.Location = New-Object System.Drawing.Point(($pad + 96), 15)
+$lblStatus.Size = New-Object System.Drawing.Size(92, 18)
+$lblStatus.Location = New-Object System.Drawing.Point(70, 14)
 
-$btnGuide = New-FlatBtn $script:S.mode_guide 246 11 58 26 $cCard $cMuted
-$btnBackground = New-FlatBtn $script:S.mode_background 308 11 82 26 $cCard $cMuted
-$btnDryRun = New-FlatBtn $script:S.mode_dry_run 394 11 60 26 $cCard $cMuted
-$btnDrive = New-FlatBtn $script:S.mode_drive 458 11 52 26 $cCard $cMuted
+$btnGuide = New-FlatBtn $script:S.mode_guide 166 10 48 24 $cCard $cMuted
+$btnBackground = New-FlatBtn $script:S.mode_background 217 10 40 24 $cCard $cMuted
+$btnDryRun = New-FlatBtn $script:S.mode_dry_run 260 10 38 24 $cCard $cMuted
+$btnDrive = New-FlatBtn $script:S.mode_drive 301 10 46 24 $cCard $cMuted
 
-$btnClear = New-FlatBtn $script:S.btn_clear 522 11 62 26 $cCard $cMuted
-$btnMic = New-FlatBtn $script:S.btn_mic 588 11 48 26 $cCard $cCyan
-$btnStop = New-FlatBtn $script:S.btn_stop 640 11 46 26 $cStopBg $cText
+$btnPin = New-FlatBtn $script:S.btn_pin 355 10 48 24 $cCard $cMuted
+$btnClear = New-FlatBtn $script:S.btn_clear 406 10 46 24 $cCard $cMuted
+$btnMic = New-FlatBtn $script:S.btn_mic 455 10 54 24 $cCard $cCyan
+$btnStop = New-FlatBtn $script:S.btn_stop 512 10 56 24 $cStopBg $cText
 
 # Drag top bar anywhere on the form background or brand/status labels
 $dragHandler = { $form.BeginDrag() }
@@ -270,26 +273,35 @@ $form.Add_MouseDown($dragHandler)
 $lblBrand.Add_MouseDown($dragHandler)
 $lblStatus.Add_MouseDown($dragHandler)
 
+# Pinned-app scope strip (visible only when a Private App is pinned)
+$lblPinned = New-Object System.Windows.Forms.Label
+$lblPinned.ForeColor = $cEmerald
+$lblPinned.BackColor = $cCard
+$lblPinned.Font = $fSmall
+$lblPinned.Visible = $false
+$lblPinned.Size = New-Object System.Drawing.Size($innerW, 20)
+$lblPinned.Padding = New-Object System.Windows.Forms.Padding(8, 2, 8, 2)
+
 # Activity card (collapsible)
 $activityPanel = New-Object System.Windows.Forms.Panel
 $activityPanel.BackColor = $cCard
 $activityPanel.Visible = $false
 $activityPanel.Width = $innerW
-$activityPanel.Height = 64
+$activityPanel.Height = 60
 
 $lblSay = New-Object System.Windows.Forms.Label
 $lblSay.ForeColor = $cText
 $lblSay.BackColor = $cCard
 $lblSay.Font = $fUi
-$lblSay.Location = New-Object System.Drawing.Point(10, 7)
+$lblSay.Location = New-Object System.Drawing.Point(10, 6)
 $lblSay.Size = New-Object System.Drawing.Size(($innerW - 20), 22)
 
 $lblSteps = New-Object System.Windows.Forms.Label
 $lblSteps.ForeColor = $cMuted
 $lblSteps.BackColor = $cCard
 $lblSteps.Font = $fSmall
-$lblSteps.Location = New-Object System.Drawing.Point(10, 30)
-$lblSteps.Size = New-Object System.Drawing.Size(($innerW - 20), 30)
+$lblSteps.Location = New-Object System.Drawing.Point(10, 28)
+$lblSteps.Size = New-Object System.Drawing.Size(($innerW - 20), 28)
 $activityPanel.Controls.AddRange(@($lblSay, $lblSteps))
 
 # Inline Confirm / Consent card (collapsible)
@@ -297,72 +309,90 @@ $confirmPanel = New-Object System.Windows.Forms.Panel
 $confirmPanel.BackColor = $cConfirmBg
 $confirmPanel.Visible = $false
 $confirmPanel.Width = $innerW
-$confirmPanel.Height = 66
+$confirmPanel.Height = 64
 
 $lblConfirmTitle = New-Object System.Windows.Forms.Label
 $lblConfirmTitle.ForeColor = $cAmber
 $lblConfirmTitle.BackColor = $cConfirmBg
 $lblConfirmTitle.Font = $fUiBold
-$lblConfirmTitle.Location = New-Object System.Drawing.Point(10, 7)
-$lblConfirmTitle.Size = New-Object System.Drawing.Size(($innerW - 180), 18)
+$lblConfirmTitle.Location = New-Object System.Drawing.Point(10, 6)
+$lblConfirmTitle.Size = New-Object System.Drawing.Size(($innerW - 170), 18)
 
 $lblConfirmBody = New-Object System.Windows.Forms.Label
 $lblConfirmBody.ForeColor = $cAmberText
 $lblConfirmBody.BackColor = $cConfirmBg
 $lblConfirmBody.Font = $fSmall
-$lblConfirmBody.Location = New-Object System.Drawing.Point(10, 26)
-$lblConfirmBody.Size = New-Object System.Drawing.Size(($innerW - 180), 36)
+$lblConfirmBody.Location = New-Object System.Drawing.Point(10, 24)
+$lblConfirmBody.Size = New-Object System.Drawing.Size(($innerW - 170), 36)
 
-$btnDeny = New-FlatBtn $script:S.btn_deny ($innerW - 162) 19 72 28 (HexColor "#334155") $cText
-$btnAllow = New-FlatBtn $script:S.btn_allow ($innerW - 84) 19 74 28 $cAmber (HexColor "#111827")
+$btnDeny = New-FlatBtn $script:S.btn_deny ($innerW - 154) 18 68 28 (HexColor "#334155") $cText
+$btnAllow = New-FlatBtn $script:S.btn_allow ($innerW - 80) 18 72 28 $cAmber (HexColor "#111827")
 $confirmPanel.Controls.AddRange(@($lblConfirmTitle, $lblConfirmBody, $btnDeny, $btnAllow))
 
 # Composer input panel
 $composerPanel = New-Object System.Windows.Forms.Panel
 $composerPanel.BackColor = $cInput
 $composerPanel.Width = $innerW
-$composerPanel.Height = 36
+$composerPanel.Height = 34
 
 $inputBox = New-Object System.Windows.Forms.TextBox
 $inputBox.BackColor = $cInput
 $inputBox.ForeColor = $cText
 $inputBox.BorderStyle = 'None'
 $inputBox.Font = $fInput
-$inputBox.Location = New-Object System.Drawing.Point(10, 8)
-$inputBox.Size = New-Object System.Drawing.Size(($innerW - 92), 22)
+$inputBox.Location = New-Object System.Drawing.Point(10, 7)
+$inputBox.Size = New-Object System.Drawing.Size(($innerW - 80), 20)
 
-$btnSend = New-FlatBtn $script:S.btn_send ($innerW - 74) 4 68 28 $cSendBg $cSendFg
+$btnSend = New-FlatBtn $script:S.btn_send ($innerW - 66) 3 62 28 $cSendBg $cSendFg
 $composerPanel.Controls.AddRange(@($inputBox, $btnSend))
 
-# Footer hint
+# Footer hint + timing telemetry
 $lblFooter = New-Object System.Windows.Forms.Label
 $lblFooter.Text = $script:S.hint_footer
 $lblFooter.ForeColor = $cDim
 $lblFooter.BackColor = $cBg
 $lblFooter.Font = $fSmall
-$lblFooter.Size = New-Object System.Drawing.Size($innerW, 18)
+$lblFooter.Size = New-Object System.Drawing.Size($innerW, 16)
 
 $form.Controls.AddRange(@(
   $lblBrand, $lblStatus, $btnGuide, $btnBackground, $btnDryRun, $btnDrive,
-  $btnClear, $btnMic, $btnStop, $activityPanel, $confirmPanel, $composerPanel, $lblFooter
+  $btnPin, $btnClear, $btnMic, $btnStop, $lblPinned, $activityPanel, $confirmPanel, $composerPanel, $lblFooter
 ))
 
+function Clamp-HudToMonitor {
+  try {
+    $scr = [System.Windows.Forms.Screen]::FromHandle($form.Handle)
+    $area = $scr.WorkingArea
+    $nx = [int][Math]::Max($area.Left + 6, [Math]::Min($form.Left, $area.Right - $form.Width - 6))
+    $ny = [int][Math]::Max($area.Top + 6, [Math]::Min($form.Top, $area.Bottom - $form.Height - 6))
+    if ($nx -ne $form.Left -or $ny -ne $form.Top) {
+      $form.Location = New-Object System.Drawing.Point($nx, $ny)
+    }
+  } catch {}
+}
+
 function Update-HudLayout {
-  $y = 48
+  $y = 42
+  if ($lblPinned.Visible) {
+    $lblPinned.Location = New-Object System.Drawing.Point($pad, $y)
+    $y += $lblPinned.Height + 6
+  }
   if ($activityPanel.Visible) {
     $activityPanel.Location = New-Object System.Drawing.Point($pad, $y)
-    $y += $activityPanel.Height + 8
+    $y += $activityPanel.Height + 6
   }
   if ($confirmPanel.Visible) {
     $confirmPanel.Location = New-Object System.Drawing.Point($pad, $y)
-    $y += $confirmPanel.Height + 8
+    $y += $confirmPanel.Height + 6
   }
   $composerPanel.Location = New-Object System.Drawing.Point($pad, $y)
-  $y += $composerPanel.Height + 6
+  $y += $composerPanel.Height + 5
   $lblFooter.Location = New-Object System.Drawing.Point($pad, $y)
-  $y += 22
+  $y += 19
   $form.Height = $y
   $form.ApplyRoundedRegion(14)
+  Clamp-HudToMonitor
+  try { [void][NekoLiveHudForm]::SetWindowDisplayAffinity($form.Handle, [NekoLiveHudForm]::WDA_EXCLUDEFROMCAPTURE) } catch {}
 }
 Update-HudLayout
 
@@ -409,6 +439,7 @@ $btnGuide.Add_Click({ Emit-HudEvent @{ event = "mode_change"; mode = "guide" } }
 $btnBackground.Add_Click({ Emit-HudEvent @{ event = "mode_change"; mode = "background" } })
 $btnDryRun.Add_Click({ Emit-HudEvent @{ event = "mode_change"; mode = "dry-run" } })
 $btnDrive.Add_Click({ Emit-HudEvent @{ event = "mode_change"; mode = "drive" } })
+$btnPin.Add_Click({ Emit-HudEvent @{ event = "pin_toggle" } })
 $btnClear.Add_Click({ Emit-HudEvent @{ event = "clear_guide" } })
 $btnMic.Add_Click({ Emit-HudEvent @{ event = "voice_toggle" } })
 $btnStop.Add_Click({
@@ -509,6 +540,29 @@ $script:timer.Add_Tick({
         "partial_transcript" {
           $inputBox.Text = [string]$msg.text
           $inputBox.SelectionStart = $inputBox.Text.Length
+        }
+        "pin_state" {
+          $title = [string]$msg.title
+          if ($title) {
+            $lblPinned.Text = ($script:S.btn_pinned + ": " + $title)
+            $lblPinned.Visible = $true
+            $btnPin.Text = $script:S.btn_pinned
+            $btnPin.BackColor = HexColor "#065F46"
+            $btnPin.ForeColor = $cText
+          } else {
+            $lblPinned.Text = ""
+            $lblPinned.Visible = $false
+            $btnPin.Text = $script:S.btn_pin
+            $btnPin.BackColor = $cCard
+            $btnPin.ForeColor = $cMuted
+          }
+          Update-HudLayout
+        }
+        "timing" {
+          $summary = [string]$msg.summary
+          if ($summary) {
+            $lblFooter.Text = ($summary + " | " + $script:S.hint_footer)
+          }
         }
         "voice_state" {
           $active = [bool]$msg.active

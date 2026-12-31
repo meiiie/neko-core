@@ -130,6 +130,24 @@ export type {
 } from "./core/live-safety.ts";
 
 export {
+  resolveInstant,
+} from "./core/live-instant.ts";
+export type {
+  InstantResult,
+  RepeatableNavigation,
+} from "./core/live-instant.ts";
+
+export {
+  assessReadback,
+  stableElementKey,
+} from "./core/live-readback.ts";
+export type {
+  LiveReadback,
+  ReadbackEvidence,
+  ReadbackVerdict,
+} from "./core/live-readback.ts";
+
+export {
   LiveSessionEngine,
   formatLiveObservationPrompt,
 } from "./core/live-session.ts";
@@ -149,4 +167,6 @@ export type {
   LiveObservation,
   LiveRect,
   LiveSessionState,
+  LiveStepTiming,
+  LiveWindowIdentity,
 } from "./core/live-ports.ts";

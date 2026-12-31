@@ -6,6 +6,24 @@ All notable changes to Neko Core are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-31
+
+### Added
+
+- **Neko Live v2 — exact UIA geometry, zero-LLM instant commands, post-action read-back, crisp JPEG vision, and Private App isolation** (`src/core/live-instant.ts`, `src/core/live-readback.ts`, `src/core/live-session.ts`, `src/core/live-safety.ts`, `src/core/live-ports.ts`, `src/core/windows-uia-host.ts`, `src/adapters/live-computer.ts`, `src/adapters/live-runtime.ts`, `src/adapters/windows-companion.ts`, `src/adapters/config.ts`, `skills/computer-use/scripts/resident-uia.ps1`, `live-hud.ps1`, `live-guide.ps1`):
+  - **Opt-in structured UIA geometry (`includeGeometry: true`) & exact `runtimeId` targeting**: `resident-uia.ps1` emits a versioned JSON `geometry` payload (`hwnd`, `pid`, `processStart`, `title`, exact finite positive pixel `rect`, `truncated`, `runtimeId`, `enabled`, `password`, `focused`) while keeping legacy `list` text byte-for-byte unchanged. `WindowsLiveComputer` replaces fabricated `120x32` highlight rectangles with real pixel geometry, fails closed on malformed payloads, revalidates native window identity (`IsWindow` + PID + FILETIME start ticks) against recycled HWNDs, and disables physical click fallback (`noPhysicalFallback: true`) on semantic `invoke` calls.
+  - **Crisp 1280px JPEG Live capture & automatic `glm-5.4` vision**: `resident-uia.ps1` applies password-manager privacy masks before `HighQualityBicubic` downscaling (never upscaling past native desktop width) and encodes `.jpg` captures at JPEG quality 75 (preserving legacy `.gif` output unchanged). `NekoConfig.vision` now auto-enables vision on the verified Z.AI Anthropic `glm-5.4` route while honoring explicit `vision: true|false` overrides, and `parseScreenshotMeta` fixes `delta=0.00%` zero-change detection.
+  - **Zero-LLM bilingual instant command grammar (`resolveInstant`)**: everyday Vietnamese and English commands (`cuộn xuống`/`scroll down`, `lại nữa`/`again` for scroll-only replay, `tab tiếp`/`next tab`, `phóng to`/`zoom in`, `xóa chỉ dẫn`/`clear guide`, and unambiguous exact-name UIA press `bấm <Tên>`/`press <Name>` over non-truncated trees) compile directly into typed `LiveCommand` objects and pass through the exact same `LiveSafetyGate` and mode ceilings with zero LLM calls (`blocked` stops cleanly without silent planner fallback).
+  - **Post-action read-back verification (`assessReadback`) & monotonic step timing (`LiveStepTiming`)**: compares pre/post `LiveObservation` frames across stable `runtimeId` / semantic identities (`verified | unchanged | inconclusive | outcome_unknown | takeover`), preserves native `set+VERIFIED`/`toggled+VERIFIED` checks, never reads back password fields, blocks premature completion on every completion path (explicit `done`, prose fallback, and instant commands) when a mutation is unresolved, and surfaces per-turn timing (`obs`, `ttft`, `act`, `verify`, excluding human approval wait).
+  - **Private App UIA-only isolation (`--private <window>`, `/live private <app>`, HUD `Pin` button)**: binds strictly to one native window `{ hwnd, pid, processStart }`, omits full-screen desktop screenshots and unrelated new-window titles (`strictPrivate: true`), revokes pending approvals via `scopeGeneration` on pin/unpin or mode switch, and draws an emerald private trust frame in `live-guide.ps1`.
+  - **Compact Skydive/Freefall floating HUD & concurrency fix**: redesigned `live-hud.ps1` as a sleek `580px` compact glass pill (`~100px` idle height) that auto-expands without activating or stealing focus, clamps within the active monitor's `WorkingArea`, displays live step timing and `Pin` state, and fixes `NekoLiveRuntime.submit` so overlapping interrupted submissions cannot disarm `Drive` monitoring for a newer run.
+- Exported `resolveInstant`, `assessReadback`, `stableElementKey`, and v2.2.0 Live types (`InstantResult`, `RepeatableNavigation`, `LiveReadback`, `ReadbackVerdict`, `ReadbackEvidence`, `LiveStepTiming`, `LiveWindowIdentity`) from `src/index.ts`.
+
+### Compatibility and limits
+
+- All 2.1.x, 2.0.x, and 1.x CLI, session, ACP v1, background input policy, resident UIA text/GIF, and SDK contracts remain backwards-compatible; zero new npm dependencies were added.
+- Private App mode operates strictly UIA-only until isolated per-HWND capture is verified; `drag` remains deferred to a future release.
+
 ## [2.1.0] - 2026-12-31
 
 ### Added

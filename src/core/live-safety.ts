@@ -45,9 +45,11 @@ export interface LiveSafetyContext {
   readonly generation: number;
   readonly currentGeneration: number;
   readonly windowTitle: string;
+  readonly windowHwnd?: string;
+  readonly scopeGeneration?: number;
   readonly modalActive?: boolean;
   readonly resolvedElement?: LiveElementRef;
-  /** Optional single-use approval token bound to the exact command + frame + generation. */
+  /** Optional single-use approval token bound to the exact command + frame + generation + scope. */
   readonly approvedFingerprint?: string;
 }
 
@@ -150,22 +152,27 @@ function targetTextForInspection(command: LiveCommand, element?: LiveElementRef)
   return parts.join(" ");
 }
 
-/** Stable single-use approval fingerprint bound to exact normalized action + target + frame + generation. */
+/** Stable single-use approval fingerprint bound to exact normalized action + target + frame + generation + scope. */
 export function liveApprovalFingerprint(
   command: LiveCommand,
   frameId: number,
   generation: number,
   windowTitle: string,
   element?: LiveElementRef,
+  windowHwnd?: string,
+  scopeGeneration = 0,
 ): string {
+  const rid = element?.runtimeId?.length ? `:${element.runtimeId.join(".")}` : "";
   const targetKey = element
-    ? `ref:${element.id}:${element.type}:${element.name}`
+    ? `ref:${element.id}:${element.type}:${element.name}${rid}`
     : targetTextForInspection(command, undefined);
   const payload = JSON.stringify({
     op: command.op,
     cmd: command,
     frameId,
     generation,
+    scopeGeneration,
+    windowHwnd: windowHwnd ?? "",
     windowTitle,
     targetKey,
   });
@@ -259,13 +266,15 @@ export function decideLiveAction(command: LiveCommand, context: LiveSafetyContex
     };
   }
 
-  // 8. Check if an exact single-use approval already covers this action/frame/generation.
+  // 8. Check if an exact single-use approval already covers this action/frame/generation/scope.
   const fingerprint = liveApprovalFingerprint(
     command,
     context.frameId,
     context.generation,
     context.windowTitle,
     context.resolvedElement,
+    context.windowHwnd,
+    context.scopeGeneration ?? 0,
   );
   const isAlreadyApproved = context.approvedFingerprint === fingerprint;
 

@@ -93,7 +93,7 @@ export const SLASH: { name: string; desc: string }[] = [
   { name: "/cost", desc: "session token totals (not USD) vs the last model request" },
   { name: "/usage", desc: "subscription/session quota and token usage for the active account" },
   { name: "/voice", desc: "terminal GPT-Live, browser compatibility, ChatGPT, or dictation" },
-  { name: "/live", desc: "floating desktop companion (/live [guide|background|dry-run|drive|voice|stop|status])" },
+  { name: "/live", desc: "floating desktop companion (/live [guide|background|dry-run|drive|private <app>|unpin|voice|stop|status])" },
   { name: "/model", desc: "switch model or provider (/model list · /model <id>)" },
   { name: "/provider", desc: "switch provider (account) then pick its model - picker or /provider <name>" },
   { name: "/support", desc: "manage optional model and Office components" },
