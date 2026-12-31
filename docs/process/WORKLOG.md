@@ -1,5 +1,25 @@
 # Neko Core work log
 
+## 2026-12-31 - v2.0.0 release preparation
+
+Prepared from main `c2e390e4d8e3cc7c8df448d4d79f68d33c49dc46`. Scope since v1.9.6 includes merged `main` PRs `#117`, `#119`, `#121`, `#122`, `#123`, `#124`, `#125`, and `#126`, plus five zero-dependency harness architecture pillars backported into `src/core/` and `src/adapters/`:
+1. Pre-commit external mutation guard, saved-script taint tracking (`MutatingScriptTracker`), same-batch mutation abort on blocked calls, and unified schema-backed adversarial reviewer (`src/core/pre-commit-guard.ts`, `src/adapters/adversarial-guard.ts`).
+2. Atomic 3-state SQLite WAL effect journal (`SqliteEffectJournal`) and pure HTTP/PRG/confirm/SMTP mutation outcome classifiers (`src/core/effect-journal.ts`, `src/adapters/effect-journal-store.ts`).
+3. Dual-layer adaptive provider pacer (`DualLayerPacer`) with shared 429 cooldowns, unified RFC 7231 `Retry-After` parsing and jitter, bounded soft TPM pacing, and phantom-slot abort accounting wired across `OpenAICompatProvider`, `AnthropicProvider`, and `ResponsesProvider`.
+4. Structure-aware observation projection (`projectCompactToolObservation`), quote-aware CSV parsing, and lazy-initialized SQLite FTS5 session evidence store (`src/core/evidence-index.ts`, `src/adapters/evidence-store.ts`) wired into `Agent.shrinkOldObservations()` and task-scoped `source_lookup`.
+5. Visual 3-frame stall and 4-frame `A-B-A-B` oscillation detector (`src/core/visual-cycle.ts`) and bilingual per-occurrence artifact polarity extraction (`src/core/required-artifacts.ts`).
+
+See [candidate record](RELEASE-2.0.0.md).
+
+Windows candidate verification with Bun `1.4.0+34cbb9a40` and Node `v22.14.0`:
+- `bun run typecheck` and `bun run lint` (`oxlint` anti-slop across 498 files): exit 0 (0 warnings, 0 errors).
+- `test/v2-harness-pillars.test.ts`, `test/required-artifacts.test.ts`, `test/architecture.test.ts`, `test/public-api.test.ts`, `test/task-session-coordinator.test.ts`, `test/agent.test.ts`, `test/anthropic.test.ts`, `test/responses-provider.test.ts`, `test/compaction-source-lookup.test.ts`, `test/cli-provider-retry.test.ts`, `test/provider-cancellation.test.ts`, `test/automatic-dream-clients.test.tsx`, `test/browser-extension-package.test.ts`, `test/oracle.test.ts`, `test/setup.test.ts`, and `test/tools.test.ts`: all pass when run with isolated `HOME` and Node/Git Bash on PATH (lazy SQLite initialization reduced `360 offline turns` in `test/task-session-coordinator.test.ts` from 43.4s timeout to 10.5s pass).
+- Full `bun test` sweep ran 2,359 tests across 232 files (2,306 pass, 38 platform skips, plus the 15 initial local-env/export items resolved and verified in isolated reruns; on this Windows host `test/chat-task-session.test.tsx` passes all 113 assertions while temp-dir `rmSync` intermittently hits Windows `EBUSY` — cross-OS PR CI across Ubuntu/macOS/Windows provides the clean full-suite matrix).
+- `node bin/neko-source.cjs doctor` and `node bin/neko-source.cjs policy` exit 0 (`neko-core 2.0.0`, policy verdict `WARN` from local untrusted checkout and unconfined-auto defaults).
+- `bun run build` compiles `dist/neko.exe` (992 modules) and passes `__uiprobe` (`ui-ok (NODE_ENV=production)`), real-PTY `input-probe`, `acp-smoke` (`protocol v1, neko-core 2.0.0`), `e2e-startup-lifecycle` (both default incremental and `NEKO_INCR=0` fallback renderer), and `e2e-startup-input` (4/4).
+- `bun scripts/e2e-conpty-ghost.ts dist/neko.exe` passed 3 consecutive runs (`footer-copies=1`, `no ghost seen in this run`, typed-echo latencies 180/177/181 ms).
+- `gitleaks 8.24.2` redacted working-tree and release-diff scans report zero findings across all v2.0.0 changes (the 3 pre-existing synthetic findings in commit `394beb6a` `test/dream.test.ts:68-69` match the allowlisted baseline recorded in v1.9.0/v1.9.3).
+
 ## 2026-11-30 - v1.9.6 release preparation
 
 Prepared from main `6e54856b2d7921316b141711c60d0f199d260a07`. Scope since

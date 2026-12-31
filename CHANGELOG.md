@@ -6,6 +6,42 @@ All notable changes to Neko Core are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-31
+
+### Added
+
+- **Pre-commit mutation guard, script taint tracker, and structured adversarial reviewer** (`src/core/pre-commit-guard.ts`, `src/adapters/adversarial-guard.ts`):
+  - Quote-aware shell segmentation distinguishes read-only `curl -G` queries from mutating `curl -g -d`, `curl --json`, chained POST calls, and executed heredoc scripts.
+  - `MutatingScriptTracker` tracks scripts written with irreversible external mutations across `write_file`, `edit`, `multi_edit`, `cat >`, `cp`/`mv`, Python `-m`, piped interpreters, and wrapper commands (`env`/`timeout`).
+  - `Agent` aborts remaining mutating calls in the same tool batch when an earlier mutating call is blocked or denied while allowing read-only inspection calls to proceed.
+  - Unified schema-backed `createAdversarialChecker` (`{safe, severity, confidence, reason}` with legacy `SAFE`/`UNSAFE` fallback) replaces duplicated inline closures across `agent-runtime.ts` and `chat.tsx`.
+- **Transactional effect journal and external mutation truthfulness** (`src/core/effect-journal.ts`, `src/adapters/effect-journal-store.ts`):
+  - Atomic 3-state SQLite WAL `SqliteEffectJournal` (`in_flight` -> `acknowledged | unknown | rejected`) using Bun's built-in `bun:sqlite` with `BEGIN IMMEDIATE` reservation and CSRF/nonce-stripped `canonicalEffectHash`.
+  - Pure classifiers for HTTP/PRG/RFC 307-308/mixed-bulk JSON outcomes (`classifyHttpMutationOutcome`), 2-step confirmation entity/slug/verb linkage (`validateConfirmEntityLinkage`), and early-abort SMTP recipient accounting (`classifySmtpRefusalOutcome`).
+- **Dual-layer adaptive provider pacer and phantom-slot accounting** (`src/core/provider-pacer.ts`):
+  - Unified RFC 7231 `parseRetryAfterMs` (delta-seconds and HTTP-date, strictly capped at 120s) and `jitterDelayMs` across `OpenAICompatProvider`, `AnthropicProvider`, and `ResponsesProvider`.
+  - Shared cross-caller 429 cooldowns, optional hard concurrency + atomic RPM gates, bounded soft TPM pacing (no 60s sliding-window trap), and `abortUncertain()` phantom slot retention when dispatched streams abort in flight.
+- **Structured observation projection and SQLite FTS5 evidence store** (`src/core/evidence-index.ts`, `src/adapters/evidence-store.ts`):
+  - `Agent.shrinkOldObservations()` preserves high-signal JSON keys and log diagnostic lines via `projectCompactToolObservation` while keeping canonical `assistant.tool_calls` immutable and existing `compaction-source.ts` read-file SHA-256 provenance untouched.
+  - Task-scoped `source_lookup` supports keyword `query` search and exact 64-hex `id` recall against `SqliteEvidenceStore` (BM25 ranking, configured secret redaction refusal, and 16 MiB FIFO eviction).
+  - Quote-aware `inferCsvDelimiter` and `parseCsvRows` preserve leading zeros and European/Vietnamese comma decimals.
+- **Visual cycle detector and bilingual artifact polarity parser** (`src/core/visual-cycle.ts`, `src/core/required-artifacts.ts`):
+  - `VisualCycleTracker` detects 3-frame pixel-identical `stall` and 4-frame `A-B-A-B` `oscillation` loops on `computer` observations and injects bounded `[visual loop guard]` guidance.
+  - Per-occurrence polarity state machine in `extractRequiredArtifactPaths` accurately handles Vietnamese and English mixed positive/negative deliverable clauses, grouped negations, and non-action negations.
+- **Included `main` capabilities since v1.9.6**:
+  - Opt-in Freehand terminal and pinned working-context ablation (`#117`, `#119`).
+  - Built-in Pstack workflow routing and 60-skill native guidance catalog (`#121`, `#122`).
+  - Executable repository policy checks (`#123`), official X oEmbed public post reader (`#124`), bounded stalled OpenAI-compatible HTTP attempts (`#125`), and opt-in Harbor deadline visibility (`#126`).
+- Exported the new pure core primitives and TypeScript contracts from the public library root `src/index.ts`.
+
+### Compatibility and limits
+
+- **Full 1.x compatibility preserved:** All 1.x CLI flags, configuration schemas, schema-2 durable sessions, ACP v1 protocol, tool contracts, permissions, sandbox fail-closed defaults, Vietnam sovereignty rules, and `src/index.ts` exports remain backwards-compatible.
+- Zero new runtime npm dependencies were added (`SqliteEffectJournal` and `SqliteEvidenceStore` use Bun's built-in `bun:sqlite`).
+- `source_lookup` remains strictly gated to active task scopes; unscoped registries do not expose `source_lookup`.
+- `DualLayerPacer` runs passively by default until concurrency/RPM/TPM ceilings are explicitly configured or a live HTTP 429 cooldown is observed.
+- Live external benchmark quality lift from these harness modules depends on workload and model; deterministic regression suites verify all runtime invariants locally and across CI.
+
 ## [1.9.6] - 2026-11-30
 
 ### Fixed
