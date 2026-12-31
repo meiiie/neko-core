@@ -190,6 +190,7 @@ function Emit-Event([hashtable]$payload) {
 $script:outSeq = 0
 $script:S = @{
   active_window = "Neko watching:"
+  private_window = "Pinned app:"
   drive_badge = "Neko driving - Esc x2 to stop"
   guide_badge = "Neko guiding"
   paused_badge = "Paused - you are in control"
@@ -229,6 +230,7 @@ $form.TransparencyKey = $keyColor
 $script:annotations = New-Object 'System.Collections.Generic.List[object]'
 $script:winRect = $null
 $script:winTitle = ""
+$script:privateScope = $false
 $script:driveActive = $false
 $script:paused = $false
 $script:cursorVisible = $false
@@ -298,7 +300,8 @@ $form.Add_Paint({
       $glowPen.Dispose(); $corePen.Dispose(); $fp.Dispose()
 
       if ($script:winTitle) {
-        $badge = if ($script:paused) { $script:S.paused_badge } else { ($script:S.active_window + " " + $script:winTitle) }
+        $prefix = if ($script:privateScope) { $script:S.private_window } else { $script:S.active_window }
+        $badge = if ($script:paused) { $script:S.paused_badge } else { ($prefix + " " + $script:winTitle) }
         if ($badge.Length -gt 72) { $badge = $badge.Substring(0, 71) + "..." }
         $sz = $g.MeasureString($badge, $script:fontBadge)
         $bx = [single]([Math]::Min($lx + 10, [Math]::Max(8, $form.Width - $sz.Width - 36)))
@@ -493,6 +496,7 @@ $timer.Add_Tick({
         }
         "window" {
           $script:winTitle = [string]$msg.title
+          $script:privateScope = [bool]$msg.privateScope
           if ($null -ne $msg.rect) { $script:winRect = $msg.rect } else { $script:winRect = $null }
           $dirty = $true
         }

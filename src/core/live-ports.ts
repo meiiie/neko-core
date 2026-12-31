@@ -1,5 +1,5 @@
 /**
- * Hexagonal port interfaces for Neko Live (`v2.1.0`).
+ * Hexagonal port interfaces for Neko Live (`v2.2.0`).
  * Pure core domain contracts: adapters implement Windows companion HUD, Guide canvas,
  * isolated ResidentUiaHost capture/execution, and optional browser/OS ASR bridges.
  *
@@ -15,14 +15,25 @@ export interface LiveRect {
   readonly height: number;
 }
 
+/** Native process-bound window identity preventing recycled-HWND spoofing across turns. */
+export interface LiveWindowIdentity {
+  readonly hwnd: string;
+  readonly pid: number;
+  readonly processStart: string;
+  readonly title: string;
+  readonly rect?: LiveRect;
+}
+
 export interface LiveElementRef {
   readonly id: number;
+  readonly runtimeId?: readonly number[];
   readonly type: string;
   readonly name: string;
   readonly verb: "invoke" | "setvalue" | "toggle" | "needs_interaction";
   readonly rect: LiveRect;
   readonly enabled: boolean;
   readonly isPassword?: boolean;
+  readonly focused?: boolean;
   readonly windowTitle?: string;
 }
 
@@ -31,6 +42,7 @@ export interface LiveObservation {
   readonly capturedAt: number;
   readonly windowTitle: string;
   readonly windowHwnd?: string;
+  readonly windowIdentity?: LiveWindowIdentity;
   readonly windowRect?: LiveRect;
   readonly screenWidth: number;
   readonly screenHeight: number;
@@ -40,9 +52,13 @@ export interface LiveObservation {
   readonly viewHeight?: number;
   readonly focusedRefId?: number;
   readonly modalActive?: boolean;
+  /** True when the UIA tree hit the item cap so exact-name uniqueness cannot be proven. */
+  readonly truncated?: boolean;
+  /** True when observation is strictly bound to one private application window (UIA-only). */
+  readonly privateScope?: boolean;
   readonly elements: readonly LiveElementRef[];
   readonly readableSummary?: string;
-  /** Optional sanitized screenshot data URL (omitted when unchanged or vision disabled). */
+  /** Optional sanitized screenshot data URL (omitted when unchanged, private, or vision disabled). */
   readonly imageDataUrl?: string;
   readonly frameChanged: boolean;
 }
@@ -50,10 +66,19 @@ export interface LiveObservation {
 export interface LiveExecutionResult {
   readonly ok: boolean;
   readonly mutated: boolean;
+  /** True when native UIA verified the target value or toggle transition directly. */
+  readonly verified?: boolean;
   /** True when the transport failed after dispatch so desktop state is uncertain (never retry!). */
   readonly outcomeUnknown?: boolean;
   readonly detail: string;
   readonly targetRect?: LiveRect;
+}
+
+export interface LiveStepTiming {
+  readonly observeMs: number;
+  readonly firstTokenMs?: number;
+  readonly execMs?: number;
+  readonly readbackMs?: number;
 }
 
 export type LiveSessionState =
@@ -90,14 +115,23 @@ export interface LiveApprovalRequest {
 }
 
 export interface LiveCapturePort {
-  observe(options: { includeImage: boolean; signal?: AbortSignal }): Promise<LiveObservation>;
+  observe(options: {
+    includeImage: boolean;
+    privateWindow?: LiveWindowIdentity | null;
+    signal?: AbortSignal;
+  }): Promise<LiveObservation>;
 }
 
 export interface LiveExecutorPort {
   execute(
     command: LiveCommand,
     observation: LiveObservation,
-    options: { mode: LiveMode; inputPolicy: ComputerInputPolicy; signal?: AbortSignal },
+    options: {
+      mode: LiveMode;
+      inputPolicy: ComputerInputPolicy;
+      privateWindow?: LiveWindowIdentity | null;
+      signal?: AbortSignal;
+    },
   ): Promise<LiveExecutionResult>;
 }
 
@@ -108,8 +142,10 @@ export interface LiveCompanionPort {
   showStep(text: string, status: "running" | "done" | "preview" | "blocked" | "error"): void;
   showGuide(annotation: LiveGuideAnnotation): void;
   clearGuide(): void;
-  setActiveWindow(title: string, rect?: LiveRect): void;
+  setActiveWindow(title: string, rect?: LiveRect, privateScope?: boolean): void;
   moveAgentCursor(x: number, y: number, label: string, pulse?: boolean): void;
   requestApproval(request: LiveApprovalRequest, signal?: AbortSignal): Promise<boolean>;
   requestConsent(disclosure: string, signal?: AbortSignal): Promise<boolean>;
+  setPinnedWindow?(title: string | null): void;
+  showTiming?(timing: LiveStepTiming, source: "instant" | "planner"): void;
 }

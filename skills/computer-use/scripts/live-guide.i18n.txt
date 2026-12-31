@@ -1,5 +1,6 @@
 # Neko Live Guide Overlay strings (UTF-8, loaded at runtime by live-guide.ps1)
 active_window=Neko đang theo dõi:
+private_window=Đã ghim riêng:
 drive_badge=Neko đang điều khiển · Esc x2 để dừng
 guide_badge=Neko đang hướng dẫn
 paused_badge=Đã tạm dừng · bạn đang điều khiển

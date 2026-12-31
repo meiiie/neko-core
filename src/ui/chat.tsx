@@ -2647,7 +2647,8 @@ export function ChatApp({ contextMemory, profile, yolo, resume, resumedSession, 
       return addLine("info", "usage: /voice [start|stop|mute|unmute|status]");
     }
     if (text === "/live" || text.startsWith("/live ")) {
-      const arg = text.slice("/live".length).trim().toLowerCase();
+      const rawArg = text.slice("/live".length).trim();
+      const arg = rawArg.toLowerCase();
       if (arg === "stop" || arg === "off") {
         const live = liveRef.current;
         liveRef.current = null;
@@ -2658,7 +2659,8 @@ export function ChatApp({ contextMemory, profile, yolo, resume, resumedSession, 
       if (arg === "status") {
         const live = liveRef.current;
         if (!live) return addLine("info", "live: stopped - use /live [guide|background|dry-run|drive]");
-        return addLine("info", `live: running (mode=${live.currentMode()}, policy=${cfg.computerUseInputPolicy}, voice=${live.isVoiceActive() ? "on" : "off"})`);
+        const pinned = live.pinnedWindowTitle();
+        return addLine("info", `live: running (mode=${live.currentMode()}, policy=${cfg.computerUseInputPolicy}, voice=${live.isVoiceActive() ? "on" : "off"}, pinned=${pinned ?? "none"})`);
       }
       if (arg === "voice") {
         const live = liveRef.current;
@@ -2666,9 +2668,46 @@ export function ChatApp({ contextMemory, profile, yolo, resume, resumedSession, 
         await live.toggleVoice();
         return addLine("info", `live voice -> ${live.isVoiceActive() ? "on" : "off"}`);
       }
+      if (arg === "unpin") {
+        const live = liveRef.current;
+        if (!live) return addLine("info", "Neko Live is not running.");
+        return addLine("info", live.unpinWindow());
+      }
+      if (arg.startsWith("private ") || arg.startsWith("pin ")) {
+        const selector = rawArg.replace(/^(?:private|pin)\s+/i, "").trim();
+        if (!selector) return addLine("info", "usage: /live private <window title>");
+        const live = liveRef.current;
+        if (live) {
+          try { return addLine("info", await live.pinWindowBySelector(selector)); }
+          catch (err) { return addLine("error", err instanceof Error ? err.message : String(err)); }
+        }
+        if (voiceRef.current) {
+          return addLine("info", "Voice is active. Run /voice stop before starting /live.");
+        }
+        const runtime = new NekoLiveRuntime(cfg, {
+          mode: "background",
+          privateWindow: selector,
+          onLog: (line) => addLine("info", line),
+          onClosed: () => {
+            if (liveRef.current === runtime) {
+              liveRef.current = null;
+              addLine("info", "Neko Live companion closed.");
+            }
+          },
+        });
+        liveRef.current = runtime;
+        try {
+          await runtime.start();
+          return addLine("info", `Neko Live started pinned to "${runtime.pinnedWindowTitle() ?? selector}" (UIA-only).`);
+        } catch (err) {
+          liveRef.current = null;
+          await runtime.stop();
+          return addLine("error", err instanceof Error ? err.message : String(err));
+        }
+      }
       const nextMode = arg || "guide";
       if (nextMode !== "guide" && nextMode !== "background" && nextMode !== "dry-run" && nextMode !== "drive") {
-        return addLine("info", "usage: /live [guide|background|dry-run|drive|voice|stop|status]");
+        return addLine("info", "usage: /live [guide|background|dry-run|drive|private <app>|unpin|voice|stop|status]");
       }
       if (liveRef.current) {
         const switched = liveRef.current.setMode(nextMode);

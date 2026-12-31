@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { BrowserVoiceSession } from "../src/adapters/browser-voice.ts";
 import { loadConfig } from "../src/adapters/config.ts";
-import { parseScreenshotMeta, parseUiaListOutput } from "../src/adapters/live-computer.ts";
+import { parseScreenshotMeta, parseUiaGeometry, parseUiaListOutput } from "../src/adapters/live-computer.ts";
 import { trustProject } from "../src/adapters/project-trust.ts";
 import { WindowsLiveCompanion } from "../src/adapters/windows-companion.ts";
 import {
@@ -16,6 +16,7 @@ import {
   parseLiveLine,
   type LiveCommand,
 } from "../src/core/live-dsl.ts";
+import { resolveInstant } from "../src/core/live-instant.ts";
 import type {
   LiveApprovalRequest,
   LiveCapturePort,
@@ -26,10 +27,13 @@ import type {
   LiveGuideAnnotation,
   LiveObservation,
   LiveSessionState,
+  LiveStepTiming,
 } from "../src/core/live-ports.ts";
+import { assessReadback, stableElementKey } from "../src/core/live-readback.ts";
 import { decideLiveAction, liveApprovalFingerprint, type LiveSafetyContext } from "../src/core/live-safety.ts";
 import { LiveSessionEngine } from "../src/core/live-session.ts";
 import type { Provider } from "../src/core/ports.ts";
+import type { UiaGeometryPayload } from "../src/core/windows-uia-host.ts";
 import { resolveWindowsSystemExecutable } from "../src/shared/windows-system.ts";
 
 const scriptsDir = join(import.meta.dir, "..", "skills", "computer-use", "scripts");
@@ -294,7 +298,10 @@ test("LiveSessionEngine enforces consent, single-mutation observation barrier, a
     },
   };
   const capture: LiveCapturePort = {
-    async observe() { return makeObservation(++frame); },
+    async observe() {
+      const f = ++frame;
+      return makeObservation(f, { readableSummary: f >= 2 ? "Export completed" : "Ready to export" });
+    },
   };
   const executor: LiveExecutorPort = {
     async execute(command): Promise<LiveExecutionResult> {
@@ -444,6 +451,266 @@ test("parseUiaListOutput and parseScreenshotMeta parse resident-uia output accur
     originY: 0,
     frameChanged: false,
   });
+  expect(parseScreenshotMeta("saved C:\\t.jpg  view=1280x720  screen=1920x1080  origin=0,0  scale=0.6667  capture=gdi  delta=0.00%").frameChanged).toBe(false);
+  expect(parseScreenshotMeta("saved C:\\t.jpg  view=1280x720  screen=1920x1080  origin=0,0  scale=0.6667  capture=gdi  delta=3.25%").frameChanged).toBe(true);
+
+  const geoPayload: UiaGeometryPayload = {
+    version: 1,
+    window: {
+      hwnd: "0x000A0312",
+      pid: 9184,
+      processStart: "134109876543210000",
+      title: 'Báo cáo "Q4" — Notepad',
+      rect: [-1920, 0, 1200, 800],
+    },
+    truncated: false,
+    elements: [
+      {
+        id: 1,
+        runtimeId: [42, 65539, 7],
+        type: "Button",
+        name: "Lưu 'nhanh'",
+        verb: "invoke",
+        rect: [-1800, 120, 96, 34],
+        enabled: true,
+        password: false,
+        focused: true,
+      },
+      {
+        id: 2,
+        runtimeId: [42, 65539, 8],
+        type: "Edit",
+        name: "Mật khẩu",
+        verb: "setvalue",
+        rect: [-1800, 180, 220, 28],
+        enabled: true,
+        password: true,
+        focused: false,
+      },
+    ],
+  };
+  const geo = parseUiaGeometry(geoPayload);
+  expect(geo).not.toBeNull();
+  expect(geo!.windowIdentity).toMatchObject({ hwnd: "0x000A0312", pid: 9184 });
+  expect(geo!.windowRect).toEqual({ x: -1920, y: 0, width: 1200, height: 800 });
+  expect(geo!.focusedRefId).toBe(1);
+  expect(geo!.elements[0]).toMatchObject({ name: "Lưu 'nhanh'", rect: { x: -1800, y: 120, width: 96, height: 34 }, runtimeId: [42, 65539, 7], isPassword: false, focused: true });
+  expect(geo!.elements[1]).toMatchObject({ isPassword: true });
+  // Fail closed on wrong version or missing payload.
+  expect(parseUiaGeometry(undefined)).toBeNull();
+  expect(parseUiaGeometry({ ...geoPayload, version: 2 })).toBeNull();
+});
+
+test("resolveInstant compiles bilingual commands cleanly and fails closed on ambiguity or truncation", () => {
+  const obs: LiveObservation = {
+    frameId: 7,
+    capturedAt: Date.now(),
+    windowTitle: "Trình soạn thảo",
+    screenWidth: 1920,
+    screenHeight: 1080,
+    originX: 0,
+    originY: 0,
+    truncated: false,
+    elements: [
+      { id: 1, runtimeId: [1, 2], type: "Button", name: "Lưu", verb: "invoke", rect: { x: 10, y: 10, width: 80, height: 30 }, enabled: true },
+      { id: 2, runtimeId: [1, 3], type: "Button", name: "Mở", verb: "invoke", rect: { x: 100, y: 10, width: 80, height: 30 }, enabled: true },
+      { id: 3, runtimeId: [1, 4], type: "Button", name: "Mở", verb: "invoke", rect: { x: 190, y: 10, width: 80, height: 30 }, enabled: true },
+    ],
+    frameChanged: false,
+  };
+
+  expect(resolveInstant("cuộn xuống 2", obs)).toMatchObject({
+    kind: "command",
+    command: { op: "scroll", direction: "down", amount: 2 },
+    repeatable: true,
+    frameId: 7,
+  });
+  expect(resolveInstant("tab tiếp theo", obs)).toMatchObject({
+    kind: "command",
+    command: { op: "press", keys: "ctrl+tab" },
+    repeatable: false,
+  });
+  expect(resolveInstant("xóa chỉ dẫn", obs)).toMatchObject({
+    kind: "command",
+    command: { op: "clear_guide" },
+  });
+  expect(resolveInstant('bấm "Lưu"', obs)).toMatchObject({
+    kind: "command",
+    command: { op: "invoke", target: { kind: "ref", id: 1 } },
+  });
+  // Ambiguous duplicate name -> blocked (must NOT silently fall back to planner).
+  expect(resolveInstant("bấm Mở", obs).kind).toBe("blocked");
+  // Truncated UIA tree -> blocked (cannot prove uniqueness).
+  expect(resolveInstant("bấm Lưu", { ...obs, truncated: true }).kind).toBe("blocked");
+  // Repeat without prior scroll -> blocked; with recent scroll -> repeats scroll.
+  expect(resolveInstant("lại nữa", obs).kind).toBe("blocked");
+  expect(resolveInstant("lại nữa", obs, {
+    command: { op: "scroll", direction: "down", amount: 1 },
+    label: "scroll down",
+    recordedAt: Date.now(),
+  })).toMatchObject({ kind: "command", command: { op: "scroll", direction: "down", amount: 1 }, repeatable: true });
+  // Complex or prose intent -> miss (routes to planner).
+  expect(resolveInstant("cuộn xuống rồi lưu tệp", obs).kind).toBe("miss");
+  expect(resolveInstant("press ctrl+t", obs).kind).toBe("miss");
+});
+
+test("assessReadback distinguishes verified, unchanged, inconclusive, outcome_unknown, and takeover via stable runtimeId", () => {
+  const elBefore: LiveElementRef = {
+    id: 1, runtimeId: [9, 10], type: "Button", name: "Lưu", verb: "invoke",
+    rect: { x: 20, y: 20, width: 80, height: 30 }, enabled: true, isPassword: false,
+  };
+  const before: LiveObservation = {
+    frameId: 1, capturedAt: 100, windowTitle: "Doc", screenWidth: 1920, screenHeight: 1080, originX: 0, originY: 0,
+    elements: [elBefore], readableSummary: "old", frameChanged: false,
+  };
+  // Same control renumbered to @5 with same runtimeId -> stableElementKey stays identical!
+  const elAfterSame: LiveElementRef = { ...elBefore, id: 5 };
+  expect(stableElementKey(elBefore)).toBe(stableElementKey(elAfterSame));
+
+  // 1. Native set+VERIFIED -> verified.
+  expect(assessReadback(
+    { op: "setvalue", target: { kind: "ref", id: 1 }, value: "abc" },
+    before,
+    { ...before, frameId: 2 },
+    { ok: true, mutated: true, verified: true, detail: "set+VERIFIED" },
+    elBefore,
+  ).verdict).toBe("verified");
+
+  // 2. No change at all -> unchanged.
+  expect(assessReadback(
+    { op: "invoke", target: { kind: "ref", id: 1 } },
+    before,
+    { ...before, frameId: 2, elements: [elAfterSame] },
+    { ok: true, mutated: true, detail: "invoked" },
+    elBefore,
+  ).verdict).toBe("unchanged");
+
+  // 3. Pixel-only change on empty UIA canvas -> inconclusive (never blind replay).
+  expect(assessReadback(
+    { op: "click", x: 100, y: 100 },
+    { ...before, elements: [] },
+    { ...before, frameId: 2, elements: [], imageDataUrl: "data:image/jpeg;base64,AA==", frameChanged: true },
+    { ok: true, mutated: true, detail: "clicked" },
+  ).verdict).toBe("inconclusive");
+
+  // 4. Transport failure -> outcome_unknown.
+  expect(assessReadback(
+    { op: "invoke", target: { kind: "ref", id: 1 } },
+    before,
+    { ...before, frameId: 2 },
+    { ok: false, mutated: false, outcomeUnknown: true, detail: "pipe closed" },
+    elBefore,
+  ).verdict).toBe("outcome_unknown");
+
+  // 5. Password field -> takeover (never reads back).
+  expect(assessReadback(
+    { op: "setvalue", target: { kind: "ref", id: 1 }, value: "secret" },
+    before,
+    { ...before, frameId: 2 },
+    { ok: true, mutated: true, detail: "ok" },
+    { ...elBefore, isPassword: true },
+  ).verdict).toBe("takeover");
+});
+
+test("LiveSessionEngine executes instant commands with zero LLM calls, blocks unresolved prose completion, and enforces Private App scope", async () => {
+  let providerCalls = 0;
+  let observedIncludeImages: boolean[] = [];
+  let frame = 0;
+  const spy = makeSpyCompanion({ consent: true, approve: true });
+  const timings: LiveStepTiming[] = [];
+  const companion: LiveCompanionPort = {
+    ...spy.companion,
+    showTiming(t) { timings.push(t); },
+  };
+  const privWin = { hwnd: "0x00012345", pid: 4000, processStart: "999", title: "Notepad" };
+  const engine = new LiveSessionEngine({
+    provider: {
+      async complete() {
+        providerCalls++;
+        if (providerCalls === 1) return { content: "invoke @1\n", tool_calls: [] };
+        // Return plain prose while previous mutation had outcomeUnknown — must NOT mark completed!
+        return { content: "Looks done to me.", tool_calls: [] };
+      },
+    },
+    capture: {
+      async observe(opts) {
+        observedIncludeImages.push(opts.includeImage);
+        frame++;
+        return makeObservation(frame, {
+          windowTitle: "Notepad",
+          windowIdentity: privWin,
+          privateScope: Boolean(opts.privateWindow),
+          readableSummary: frame >= 2 ? "saved" : "draft",
+        });
+      },
+    },
+    executor: {
+      async execute(cmd) {
+        if (cmd.op === "invoke" && providerCalls > 0) {
+          return { ok: false, mutated: false, outcomeUnknown: true, detail: "transport timeout" };
+        }
+        return { ok: true, mutated: true, verified: true, detail: "invoked: Export" };
+      },
+    },
+    companion,
+    mode: "background",
+    inputPolicy: "background",
+    osName: "Windows 11",
+    providerLabel: "test/model",
+    hasVision: true,
+    maxTurnsPerRequest: 2,
+    preConsented: true,
+    privateWindow: privWin,
+  });
+
+  // 1. Instant command: exact-name press executes with ZERO LLM calls and UIA-only private capture (includeImage=false).
+  const instantRes = await engine.runIntent('press "Export Report"');
+  expect(instantRes.status).toBe("completed");
+  expect(instantRes.instant).toBe(true);
+  expect(providerCalls).toBe(0);
+  expect(observedIncludeImages.every((v) => v === false)).toBe(true);
+  expect(timings.length).toBe(1);
+  expect(timings[0].firstTokenMs).toBeUndefined();
+
+  // 2. Unresolved outcomeUnknown mutation blocks prose-fallback completion.
+  const unresolvedRes = await engine.runIntent("Export using planner");
+  expect(unresolvedRes.status).toBe("failed");
+
+  // 3. Pin/unpin increments scopeGeneration and invalidates fingerprints from prior scope.
+  const beforeScope = engine.currentScopeGeneration();
+  const fpBefore = liveApprovalFingerprint({ op: "invoke", target: { kind: "ref", id: 1 } }, 1, 1, "Notepad", undefined, privWin.hwnd, beforeScope);
+  engine.setPrivateWindow(null);
+  const afterScope = engine.currentScopeGeneration();
+  expect(afterScope).toBe(beforeScope + 1);
+  const fpAfter = liveApprovalFingerprint({ op: "invoke", target: { kind: "ref", id: 1 } }, 1, 1, "Notepad", undefined, privWin.hwnd, afterScope);
+  expect(fpAfter).not.toBe(fpBefore);
+});
+
+test("config auto-enables vision for verified Z.AI Anthropic glm-5.4 while respecting explicit overrides", () => {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), "neko-zai-vision-")));
+  const home = join(base, "home");
+  mkdirSync(join(home, ".neko-core"), { recursive: true });
+  try {
+    writeFileSync(join(home, ".neko-core", "config.json"), JSON.stringify({
+      active_profile: "zai",
+      profiles: { zai: { model: "glm-5.4" } },
+    }), "utf8");
+    expect(loadConfig({ cwd: base, home }).vision).toBe(true);
+
+    writeFileSync(join(home, ".neko-core", "config.json"), JSON.stringify({
+      active_profile: "zai",
+      profiles: { zai: { model: "glm-5.4", vision: false } },
+    }), "utf8");
+    expect(loadConfig({ cwd: base, home }).vision).toBe(false);
+
+    writeFileSync(join(home, ".neko-core", "config.json"), JSON.stringify({
+      active_profile: "zai",
+      profiles: { zai: { model: "glm-5.3" } },
+    }), "utf8");
+    expect(loadConfig({ cwd: base, home }).vision).toBe(false);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
 });
 
 test("project config cannot grant privileged live_mode, live_drive, or live_auto_consent keys", () => {
@@ -523,6 +790,8 @@ test("Windows live companion scripts preserve security invariants and UTF-8 i18n
   expect(hudSrc).toContain("NekoHudStdinPump");
   expect(hudSrc).toContain("Add_Load");
   expect(hudSrc).not.toContain("Add_Shown");
+  expect(hudSrc).toContain("Clamp-HudToMonitor");
+  expect(hudSrc).toContain("pin_toggle");
   expect(hudSrc.match(/\bAdd-Type\b/g)?.length).toBe(1);
   expect(existsSync(join(scriptsDir, "live-guide.i18n.txt"))).toBe(true);
   expect(existsSync(join(scriptsDir, "live-hud.i18n.txt"))).toBe(true);
@@ -532,29 +801,34 @@ test.skipIf(process.platform !== "win32")("Windows live companion scripts parse 
   if (!WINDOWS_POWERSHELL) throw new Error("trusted Windows PowerShell is unavailable");
   const guidePath = join(scriptsDir, "live-guide.ps1").replace(/'/g, "''");
   const hudPath = join(scriptsDir, "live-hud.ps1").replace(/'/g, "''");
+  const uiaPath = join(scriptsDir, "resident-uia.ps1").replace(/'/g, "''");
   const parseCheck = spawnSync(
     WINDOWS_POWERSHELL,
     [
       "-NoProfile",
       "-Command",
-      `$failed=$false;foreach($p in @('${guidePath}','${hudPath}')){$t=$null;$e=$null;[void][Management.Automation.Language.Parser]::ParseFile($p,[ref]$t,[ref]$e);if($e.Count -gt 0){$failed=$true;$e|ForEach-Object{[Console]::Error.WriteLine($p+': '+$_.Message)}}};if($failed){exit 1}`,
+      `$failed=$false;foreach($p in @('${guidePath}','${hudPath}','${uiaPath}')){$t=$null;$e=$null;[void][Management.Automation.Language.Parser]::ParseFile($p,[ref]$t,[ref]$e);if($e.Count -gt 0){$failed=$true;$e|ForEach-Object{[Console]::Error.WriteLine($p+': '+$_.Message)}}};if($failed){exit 1}`,
     ],
     { windowsHide: true, encoding: "utf8", timeout: 20_000 },
   );
   expect(parseCheck.status, parseCheck.stderr).toBe(0);
 
   // Live IPC smoke test: start both native Windows Win32/WinForms GDI+ HUD and click-through Guide overlay,
-  // send guide annotations + status + cursor move, then cleanly dispose with zero orphan processes.
+  // exercise pin state, timing pill, private border, guide annotations, cursor move, then dispose cleanly.
   const companion = new WindowsLiveCompanion(scriptsDir, "guide");
   try {
     await companion.start();
     companion.setMode("guide", "background");
+    companion.setPinnedWindow("Notepad");
+    companion.setActiveWindow("Notepad", { x: 100, y: 100, width: 640, height: 420 }, true);
     companion.setState("streaming", "Smoke testing Neko Live");
-    companion.showSay("Neko Live v2.1.0 smoke check");
+    companion.showSay("Neko Live v2.2.0 smoke check");
+    companion.showTiming({ observeMs: 42, execMs: 12, readbackMs: 38 }, "instant");
     companion.showGuide({ kind: "highlight", x: 120, y: 120, width: 160, height: 42, label: "Smoke highlight", stepNumber: 1 });
     companion.showGuide({ kind: "arrow", x: 80, y: 80, x2: 120, y2: 120, label: "Look here", stepNumber: 2 });
     companion.moveAgentCursor(200, 140, "Neko", true);
     await Bun.sleep(150);
+    companion.setPinnedWindow(null);
     companion.clearGuide();
   } finally {
     await companion.dispose();

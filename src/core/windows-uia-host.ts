@@ -11,6 +11,33 @@ const WINDOWS_POWERSHELL = process.platform === "win32"
   : null;
 const WINDOWS_TASKKILL = process.platform === "win32" ? resolveWindowsSystemExecutable("taskkill.exe") : null;
 
+export interface UiaGeometryWindow {
+  readonly hwnd: string;
+  readonly pid: number;
+  readonly processStart: string;
+  readonly title: string;
+  readonly rect: readonly [number, number, number, number] | null;
+}
+
+export interface UiaGeometryElement {
+  readonly id: number;
+  readonly runtimeId?: readonly number[];
+  readonly type: string;
+  readonly name: string;
+  readonly verb: "invoke" | "setvalue" | "toggle" | "needs_interaction";
+  readonly rect: readonly [number, number, number, number];
+  readonly enabled: boolean;
+  readonly password: boolean;
+  readonly focused: boolean;
+}
+
+export interface UiaGeometryPayload {
+  readonly version: number;
+  readonly window: UiaGeometryWindow;
+  readonly truncated: boolean;
+  readonly elements: readonly UiaGeometryElement[];
+}
+
 export interface UiaRequest {
   action: string;
   window?: string;
@@ -32,6 +59,22 @@ export interface UiaRequest {
   inputPolicy?: ComputerInputPolicy;
   capturePath?: string;
   width?: number;
+  /** Opt-in structured UIA geometry envelope (`list` only; omitted preserves legacy text output). */
+  includeGeometry?: boolean;
+  /** Require unambiguous single visible window match when resolving `--private <window>`. */
+  strictWindowMatch?: boolean;
+  /** Exact UIA RuntimeId targeting for semantic actions (disables wildcard fallback). */
+  runtimeId?: readonly number[];
+  /** Strict native window identity binding (HWND + PID + FILETIME start ticks). */
+  targetHwnd?: string;
+  targetPid?: number;
+  targetProcessStart?: string;
+  /** Prevent semantic `invoke` from silently falling back to a physical mouse click. */
+  noPhysicalFallback?: boolean;
+  /** Omit desktop-wide new window titles from diagnostics when operating in private-app scope. */
+  strictPrivate?: boolean;
+  /** Optional JPEG quality (50..95) when capturePath ends in .jpg/.jpeg. */
+  jpegQuality?: number;
 }
 
 export interface UiaResponse {
@@ -40,6 +83,7 @@ export interface UiaResponse {
   output?: string;
   error?: string;
   pid?: number;
+  geometry?: UiaGeometryPayload;
 }
 
 /** A trusted runtime refusal cannot authorize a retry through another native helper. */

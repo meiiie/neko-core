@@ -1,13 +1,18 @@
 /**
- * Isolated Windows Live Capture + Governed Executor backed by a dedicated ResidentUiaHost.
+ * Isolated Windows Live Capture + Governed Executor backed by a dedicated ResidentUiaHost (`v2.2.0`).
  *
  * Key invariants:
  * - Owns its own `new ResidentUiaHost(script)` instance so frame-delta state and abort teardown
  *   never collide with the shared coding-agent computer tool host.
- * - Strictly enforces `computerNeedsInteraction(action, inputPolicy)` before dispatching.
+ * - Uses opt-in structured JSON `geometry` (`includeGeometry: true`) for exact pixel rectangles,
+ *   native `{ hwnd, pid, processStart }` window identity, `runtimeId` targeting, `IsPassword`,
+ *   `IsEnabled`, and `HasKeyboardFocus` — NEVER fabricating missing geometry rectangles.
+ * - Captures crisp 1280px JPEG (`q=75`, privacy masks applied before resizing) for normal Live turns,
+ *   and omits desktop screenshots completely in Private App scope (UIA-only isolation).
+ * - Semantic Live commands (`invoke`/`setvalue`/`toggle`) pass `runtimeId`, bound window identity,
+ *   and `noPhysicalFallback: true` so they NEVER silently degrade into wildcard matches or mouse clicks.
  * - NEVER retries or falls back to a one-shot helper after an ambiguous transport failure on a
  *   mutating action (returns `outcomeUnknown: true` so LiveSession re-observes instead).
- * - Unlinks temporary screenshot files immediately after reading into memory.
  */
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,8 +26,15 @@ import type {
   LiveExecutionResult,
   LiveExecutorPort,
   LiveObservation,
+  LiveRect,
+  LiveWindowIdentity,
 } from "../core/live-ports.ts";
-import { ResidentUiaHost, type UiaRequest } from "../core/windows-uia-host.ts";
+import {
+  ResidentUiaHost,
+  type UiaGeometryPayload,
+  type UiaRequest,
+} from "../core/windows-uia-host.ts";
+import { isBool, isJsonNumber, isText } from "../shared/wire.ts";
 
 interface CaptureMeta {
   readonly viewWidth?: number;
@@ -39,12 +51,96 @@ export interface ParsedUiaSummary {
   readonly elements: LiveElementRef[];
 }
 
+export interface ParsedUiaGeometryResult {
+  readonly windowIdentity: LiveWindowIdentity;
+  readonly windowTitle: string;
+  readonly windowRect?: LiveRect;
+  readonly focusedRefId?: number;
+  readonly truncated: boolean;
+  readonly elements: LiveElementRef[];
+}
+
 function parseUiaVerb(raw: string): LiveElementRef["verb"] | null {
   if (raw === "invoke" || raw === "setvalue" || raw === "toggle" || raw === "needs_interaction") return raw;
   return null;
 }
 
-/** Parse compact `resident-uia.ps1` list output into frame-bound `@1..@N` LiveElementRef items. */
+function toFinitePositiveRect(raw: readonly number[] | null | undefined): LiveRect | undefined {
+  if (!Array.isArray(raw) || raw.length !== 4) return undefined;
+  const [x, y, width, height] = raw;
+  if (!isJsonNumber(x) || !isJsonNumber(y) || !isJsonNumber(width) || !isJsonNumber(height) || width <= 0 || height <= 0) {
+    return undefined;
+  }
+  return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+}
+
+function toRuntimeId(raw: readonly number[] | undefined): readonly number[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const nums: number[] = [];
+  for (const item of raw) {
+    if (!isJsonNumber(item) || !Number.isInteger(item)) return undefined;
+    nums.push(item);
+  }
+  return nums;
+}
+
+/** Strictly parse opt-in structured JSON `geometry` from `resident-uia.ps1` (fails closed on malformed payloads). */
+export function parseUiaGeometry(payload: UiaGeometryPayload | undefined): ParsedUiaGeometryResult | null {
+  if (!payload || payload.version !== 1 || !payload.window || !Array.isArray(payload.elements)) {
+    return null;
+  }
+  const win = payload.window;
+  if (!isText(win.title) || !isText(win.hwnd) || !isJsonNumber(win.pid)) {
+    return null;
+  }
+  const windowRect = toFinitePositiveRect(win.rect);
+  const windowIdentity: LiveWindowIdentity = {
+    hwnd: win.hwnd,
+    pid: win.pid,
+    processStart: isText(win.processStart) ? win.processStart : "",
+    title: win.title,
+    rect: windowRect,
+  };
+
+  const elements: LiveElementRef[] = [];
+  let focusedRefId: number | undefined;
+  for (const rawEl of payload.elements) {
+    if (!rawEl || !isJsonNumber(rawEl.id) || !isText(rawEl.type) || !isText(rawEl.name)) {
+      return null;
+    }
+    const verb = parseUiaVerb(rawEl.verb);
+    const rect = toFinitePositiveRect(rawEl.rect);
+    // Fail closed: never fabricate missing or non-positive geometry rectangles.
+    if (!verb || !rect) continue;
+    if (!isBool(rawEl.enabled) || !isBool(rawEl.password)) return null;
+    const focused = rawEl.focused === true;
+    const el: LiveElementRef = {
+      id: elements.length + 1,
+      runtimeId: toRuntimeId(rawEl.runtimeId),
+      type: rawEl.type,
+      name: rawEl.name,
+      verb,
+      rect,
+      enabled: rawEl.enabled,
+      isPassword: rawEl.password,
+      focused,
+      windowTitle: win.title || undefined,
+    };
+    if (focused && focusedRefId === undefined) focusedRefId = el.id;
+    elements.push(el);
+  }
+
+  return {
+    windowIdentity,
+    windowTitle: win.title,
+    windowRect,
+    focusedRefId,
+    truncated: payload.truncated === true,
+    elements,
+  };
+}
+
+/** Legacy parser retained for backwards-compatible callers and tests (`resident-uia.ps1` text output). */
 export function parseUiaListOutput(raw: string): ParsedUiaSummary {
   let windowTitle = "";
   const elements: LiveElementRef[] = [];
@@ -88,8 +184,12 @@ export function parseScreenshotMeta(raw: string): CaptureMeta {
   const screenMatch = raw.match(/\bscreen=(\d+)x(\d+)/);
   const originMatch = raw.match(/\borigin=(-?\d+),(-?\d+)/);
   const deltaMatch = raw.match(/\bdelta=([^\s]+)/);
-  const delta = deltaMatch ? deltaMatch[1].toLowerCase() : "baseline";
-  const unchanged = delta === "unchanged" || delta === "0%" || delta === "0.0%";
+  const deltaRaw = deltaMatch ? deltaMatch[1].toLowerCase() : "baseline";
+  let unchanged = deltaRaw === "unchanged";
+  if (!unchanged && deltaRaw.endsWith("%")) {
+    const pct = Number.parseFloat(deltaRaw.slice(0, -1));
+    if (Number.isFinite(pct) && pct === 0) unchanged = true;
+  }
   return {
     viewWidth: viewMatch ? Number.parseInt(viewMatch[1], 10) : undefined,
     viewHeight: viewMatch ? Number.parseInt(viewMatch[2], 10) : undefined,
@@ -109,30 +209,91 @@ export class WindowsLiveComputer implements LiveCapturePort, LiveExecutorPort {
     this.host = new ResidentUiaHost(residentScriptPath);
   }
 
-  async observe(options: { includeImage: boolean; signal?: AbortSignal }): Promise<LiveObservation> {
+  /** Resolve a literal `--private` window selector once into a strict `{ hwnd, pid, processStart }` binding. */
+  async resolvePrivateWindow(selector: string, signal?: AbortSignal): Promise<LiveWindowIdentity> {
+    const clean = selector.trim();
+    if (!clean) throw new Error("Private window selector cannot be empty");
+    const resp = await this.host.request(
+      {
+        action: "list",
+        window: clean,
+        max: 1,
+        includeGeometry: true,
+        strictWindowMatch: true,
+        inputPolicy: "background",
+      },
+      12_000,
+      signal,
+    );
+    if (!resp.ok) {
+      throw new Error(resp.error || `Failed to bind private window "${clean}"`);
+    }
+    const parsed = parseUiaGeometry(resp.geometry);
+    if (!parsed || !parsed.windowIdentity.hwnd) {
+      throw new Error(`Could not resolve native window identity for "${clean}"`);
+    }
+    return parsed.windowIdentity;
+  }
+
+  async observe(options: {
+    includeImage: boolean;
+    privateWindow?: LiveWindowIdentity | null;
+    signal?: AbortSignal;
+  }): Promise<LiveObservation> {
     const frameId = ++this.frameCounter;
-    let windowTitle = "";
+    const priv = options.privateWindow ?? null;
+    let windowTitle = priv?.title ?? "";
+    let windowIdentity: LiveWindowIdentity | undefined = priv ?? undefined;
+    let windowRect: LiveRect | undefined = priv?.rect;
+    let focusedRefId: number | undefined;
+    let truncated = false;
     let elements: LiveElementRef[] = [];
     let readableSummary = "";
 
-    try {
-      const listResp = await this.host.request(
-        { action: "list", max: 80, inputPolicy: "background" },
-        12_000,
-        options.signal,
-      );
-      if (listResp.ok && listResp.output) {
-        const parsed = parseUiaListOutput(listResp.output);
-        windowTitle = parsed.windowTitle;
-        elements = parsed.elements;
+    const boundWindowFields = priv
+      ? {
+          targetHwnd: priv.hwnd,
+          targetPid: priv.pid,
+          targetProcessStart: priv.processStart,
+        }
+      : {};
+
+    const listResp = await this.host.request(
+      {
+        action: "list",
+        max: 120,
+        includeGeometry: true,
+        inputPolicy: "background",
+        ...boundWindowFields,
+      },
+      12_000,
+      options.signal,
+    );
+    if (!listResp.ok) {
+      if (priv) {
+        throw new Error(listResp.error || `Pinned private window "${priv.title}" is no longer available`);
       }
-    } catch {
-      // Window may be minimized or transitioning; proceed with screenshot if enabled.
+    } else {
+      const geo = parseUiaGeometry(listResp.geometry);
+      if (geo) {
+        windowTitle = geo.windowTitle;
+        windowIdentity = geo.windowIdentity;
+        windowRect = geo.windowRect;
+        focusedRefId = geo.focusedRefId;
+        truncated = geo.truncated;
+        elements = geo.elements;
+      }
+      // Fail closed if requested structured geometry is missing or malformed (do NOT fabricate boxes).
     }
 
     try {
       const readResp = await this.host.request(
-        { action: "read", max: 40, inputPolicy: "background" },
+        {
+          action: "read",
+          max: 40,
+          inputPolicy: "background",
+          ...boundWindowFields,
+        },
         8_000,
         options.signal,
       );
@@ -146,15 +307,22 @@ export class WindowsLiveComputer implements LiveCapturePort, LiveExecutorPort {
       screenHeight: 1080,
       originX: 0,
       originY: 0,
-      frameChanged: true,
+      frameChanged: false,
     };
     let imageDataUrl: string | undefined;
 
-    if (options.includeImage) {
-      const capturePath = join(tmpdir(), `neko_live_${process.pid}_${frameId}_${Date.now()}.gif`);
+    // Private App mode stays UIA-only to prevent overlapping desktop windows from leaking into screenshots.
+    if (options.includeImage && !priv) {
+      const capturePath = join(tmpdir(), `neko_live_${process.pid}_${frameId}_${Date.now()}.jpg`);
       try {
         const shotResp = await this.host.request(
-          { action: "screenshot", capturePath, width: 768, inputPolicy: "background" },
+          {
+            action: "screenshot",
+            capturePath,
+            width: 1280,
+            jpegQuality: 75,
+            inputPolicy: "background",
+          },
           15_000,
           options.signal,
         );
@@ -163,7 +331,7 @@ export class WindowsLiveComputer implements LiveCapturePort, LiveExecutorPort {
           if (existsSync(capturePath)) {
             const bytes = readFileSync(capturePath);
             if (bytes.length > 0 && bytes.length <= 1_500_000) {
-              imageDataUrl = `data:image/gif;base64,${bytes.toString("base64")}`;
+              imageDataUrl = `data:image/jpeg;base64,${bytes.toString("base64")}`;
             }
           }
         }
@@ -176,25 +344,36 @@ export class WindowsLiveComputer implements LiveCapturePort, LiveExecutorPort {
       frameId,
       capturedAt: Date.now(),
       windowTitle,
+      windowHwnd: windowIdentity?.hwnd,
+      windowIdentity,
+      windowRect,
       screenWidth: meta.screenWidth,
       screenHeight: meta.screenHeight,
       originX: meta.originX,
       originY: meta.originY,
       viewWidth: meta.viewWidth,
       viewHeight: meta.viewHeight,
+      focusedRefId,
+      truncated,
+      privateScope: Boolean(priv),
       elements,
       readableSummary: readableSummary || undefined,
       imageDataUrl,
-      frameChanged: meta.frameChanged,
+      frameChanged: imageDataUrl ? meta.frameChanged : false,
     };
   }
 
   async execute(
     command: LiveCommand,
     observation: LiveObservation,
-    options: { mode: LiveMode; inputPolicy: ComputerInputPolicy; signal?: AbortSignal },
+    options: {
+      mode: LiveMode;
+      inputPolicy: ComputerInputPolicy;
+      privateWindow?: LiveWindowIdentity | null;
+      signal?: AbortSignal;
+    },
   ): Promise<LiveExecutionResult> {
-    const mapped = this.toResidentRequest(command, observation, options.inputPolicy);
+    const mapped = this.toResidentRequest(command, observation, options.inputPolicy, options.privateWindow ?? null);
     if (!mapped.ok) {
       return { ok: false, mutated: false, detail: mapped.error };
     }
@@ -213,10 +392,13 @@ export class WindowsLiveComputer implements LiveCapturePort, LiveExecutorPort {
           detail: response.error || `computer ${mapped.request.action} failed`,
         };
       }
+      const detail = (response.output ?? "ok").trim().slice(0, 280);
+      const verified = /\b(?:set|toggled)\+VERIFIED\b/.test(detail);
       return {
         ok: true,
         mutated: mutating,
-        detail: (response.output ?? "ok").trim().slice(0, 280),
+        verified,
+        detail,
         targetRect: mapped.targetRect,
       };
     } catch (error) {
@@ -239,8 +421,18 @@ export class WindowsLiveComputer implements LiveCapturePort, LiveExecutorPort {
     command: LiveCommand,
     observation: LiveObservation,
     inputPolicy: ComputerInputPolicy,
+    privateWindow: LiveWindowIdentity | null,
   ): { ok: true; request: UiaRequest; targetRect?: LiveElementRef["rect"] } | { ok: false; error: string } {
     const resolveRef = (id: number) => observation.elements.find((el) => el.id === id);
+    const bound = privateWindow ?? observation.windowIdentity ?? null;
+    const boundFields: Partial<UiaRequest> = bound?.hwnd
+      ? {
+          targetHwnd: bound.hwnd,
+          targetPid: bound.pid,
+          targetProcessStart: bound.processStart,
+          strictPrivate: Boolean(privateWindow),
+        }
+      : { strictPrivate: Boolean(privateWindow) };
 
     switch (command.op) {
       case "wait":
@@ -253,12 +445,29 @@ export class WindowsLiveComputer implements LiveCapturePort, LiveExecutorPort {
           return {
             ok: true,
             targetRect: el.rect,
-            request: { action: "invoke", name: el.name, window: el.windowTitle, presence: false, inputPolicy },
+            request: {
+              action: "invoke",
+              name: el.name,
+              runtimeId: el.runtimeId,
+              window: el.windowTitle,
+              presence: false,
+              noPhysicalFallback: true,
+              inputPolicy,
+              ...boundFields,
+            },
           };
         }
         return {
           ok: true,
-          request: { action: "invoke", name: command.target.name, window: command.target.window, presence: false, inputPolicy },
+          request: {
+            action: "invoke",
+            name: command.target.name,
+            window: privateWindow ? undefined : command.target.window,
+            presence: false,
+            noPhysicalFallback: true,
+            inputPolicy,
+            ...boundFields,
+          },
         };
       }
 
@@ -269,12 +478,29 @@ export class WindowsLiveComputer implements LiveCapturePort, LiveExecutorPort {
           return {
             ok: true,
             targetRect: el.rect,
-            request: { action: "setvalue", name: el.name, value: command.value, window: el.windowTitle, presence: false, inputPolicy },
+            request: {
+              action: "setvalue",
+              name: el.name,
+              runtimeId: el.runtimeId,
+              value: command.value,
+              window: el.windowTitle,
+              presence: false,
+              inputPolicy,
+              ...boundFields,
+            },
           };
         }
         return {
           ok: true,
-          request: { action: "setvalue", name: command.target.name, value: command.value, window: command.target.window, presence: false, inputPolicy },
+          request: {
+            action: "setvalue",
+            name: command.target.name,
+            value: command.value,
+            window: privateWindow ? undefined : command.target.window,
+            presence: false,
+            inputPolicy,
+            ...boundFields,
+          },
         };
       }
 
@@ -285,19 +511,41 @@ export class WindowsLiveComputer implements LiveCapturePort, LiveExecutorPort {
           return {
             ok: true,
             targetRect: el.rect,
-            request: { action: "toggle", name: el.name, window: el.windowTitle, presence: false, inputPolicy },
+            request: {
+              action: "toggle",
+              name: el.name,
+              runtimeId: el.runtimeId,
+              window: el.windowTitle,
+              presence: false,
+              inputPolicy,
+              ...boundFields,
+            },
           };
         }
         return {
           ok: true,
-          request: { action: "toggle", name: command.target.name, window: command.target.window, presence: false, inputPolicy },
+          request: {
+            action: "toggle",
+            name: command.target.name,
+            window: privateWindow ? undefined : command.target.window,
+            presence: false,
+            inputPolicy,
+            ...boundFields,
+          },
         };
       }
 
       case "click":
         return {
           ok: true,
-          request: { action: "click", x: command.x, y: command.y, presence: false, inputPolicy },
+          request: {
+            action: "click",
+            x: command.x,
+            y: command.y,
+            presence: false,
+            inputPolicy,
+            ...boundFields,
+          },
         };
 
       case "click_ref": {
@@ -313,50 +561,71 @@ export class WindowsLiveComputer implements LiveCapturePort, LiveExecutorPort {
             window: el.windowTitle,
             presence: false,
             inputPolicy,
+            ...boundFields,
           },
         };
       }
 
       case "type": {
-        let name: string | undefined;
-        let window: string | undefined;
+        let targetName: string | undefined;
         let targetRect: LiveElementRef["rect"] | undefined;
         if (command.target?.kind === "ref") {
           const el = resolveRef(command.target.id);
           if (!el) return { ok: false, error: `element @${command.target.id} not found in frame ${observation.frameId}` };
-          name = el.name;
-          window = el.windowTitle;
+          targetName = el.name;
           targetRect = el.rect;
         } else if (command.target?.kind === "name") {
-          name = command.target.name;
-          window = command.target.window;
+          targetName = command.target.name;
         }
         return {
           ok: true,
           targetRect,
-          request: { action: "type", text: command.text, name, window, presence: false, inputPolicy },
+          request: {
+            action: "type",
+            name: targetName,
+            text: command.text,
+            window: privateWindow ? undefined : observation.windowTitle,
+            presence: false,
+            inputPolicy,
+            ...boundFields,
+          },
         };
       }
 
       case "press":
         return {
           ok: true,
-          request: { action: "key", keys: command.keys, presence: false, inputPolicy },
+          request: {
+            action: "key",
+            keys: command.keys,
+            window: privateWindow ? undefined : observation.windowTitle,
+            presence: false,
+            inputPolicy,
+            ...boundFields,
+          },
         };
 
       case "scroll":
         return {
           ok: true,
-          request: { action: "scroll", direction: command.direction, amount: command.amount, presence: false, inputPolicy },
+          request: {
+            action: "scroll",
+            direction: command.direction,
+            amount: command.amount,
+            window: privateWindow ? undefined : observation.windowTitle,
+            presence: false,
+            inputPolicy,
+            ...boundFields,
+          },
         };
 
       default:
-        return { ok: false, error: `unsupported executor op: ${command.op}` };
+        return { ok: false, error: `command '${command.op}' is not a desktop execution operation` };
     }
   }
 }
 
-/** Explicit non-Windows fallback that preserves safety and explains OS limits clearly. */
+/** Graceful cross-OS placeholder so macOS/Linux hosts run dry-run/guide cleanly without crashing. */
 export class UnsupportedPlatformLiveComputer implements LiveCapturePort, LiveExecutorPort {
   private frameCounter = 0;
 
@@ -364,22 +633,21 @@ export class UnsupportedPlatformLiveComputer implements LiveCapturePort, LiveExe
     return {
       frameId: ++this.frameCounter,
       capturedAt: Date.now(),
-      windowTitle: `${process.platform} terminal`,
-      screenWidth: 1920,
-      screenHeight: 1080,
+      windowTitle: `Terminal (${process.platform})`,
+      screenWidth: 1440,
+      screenHeight: 900,
       originX: 0,
       originY: 0,
       elements: [],
-      readableSummary: `Native desktop live observation is currently supported on Windows 11. Current OS: ${process.platform}.`,
-      frameChanged: true,
+      frameChanged: false,
     };
   }
 
-  async execute(): Promise<LiveExecutionResult> {
+  async execute(command: LiveCommand): Promise<LiveExecutionResult> {
     return {
       ok: false,
       mutated: false,
-      detail: `Native desktop live execution is Windows-only in v2.1.0 (current OS: ${process.platform}). Use dry-run or terminal tools.`,
+      detail: `Native desktop execution for '${command.op}' is currently implemented for Windows 11.`,
     };
   }
 

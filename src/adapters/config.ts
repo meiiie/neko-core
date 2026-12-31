@@ -158,7 +158,7 @@ export const DEFAULTS: any = {
       image_long_edge: 2576,
       image_max_bytes: 4_500_000,
     },
-    // GLM Coding Plan rejects image content; absence of `vision` is intentional.
+    // GLM-5.4 supports native vision on Z.AI's Anthropic endpoint; earlier GLM-5.3 and below stay text-only by default.
     zai: {
       provider: "anthropic",
       family: "zai",
@@ -166,8 +166,8 @@ export const DEFAULTS: any = {
       auth: "api_key",
       base_url: "https://api.z.ai/api/anthropic",
       model: "glm-5.3",
-      models: ["glm-5.3", "glm-5.2", "glm-5.1", "glm-5"],
-      model_context: { "glm-5.3": 1_000_000, "glm-5.2": 1_000_000 },
+      models: ["glm-5.4", "glm-5.3", "glm-5.2", "glm-5.1", "glm-5"],
+      model_context: { "glm-5.4": 1_000_000, "glm-5.3": 1_000_000, "glm-5.2": 1_000_000 },
       context_window: 1_000_000,
       // Generous output budget for hard long-horizon coding; Anthropic self-heal clamps if the
       // model advertises a lower cap. Avoids early max_tokens aborts on large write turns.
@@ -712,9 +712,21 @@ export class NekoConfig {
   /** Opt-in per-step compute routing: mechanical read-only follow-ups request low effort, while
    * planning, mutations, failures, and final verification retain the configured effort ceiling. */
   get adaptiveEffort(): boolean { return Boolean(this.data.adaptive_effort); }
-  /** When true, read_file returns image files as vision content (needs a vision-capable model). Off by
-   * default so text-only models never receive image content in a tool result (which some endpoints reject). */
-  get vision(): boolean { return Boolean(this.data.vision); }
+  /** When true, image inputs and screenshots are sent as vision content (needs a vision-capable model).
+   * Explicit `vision: true|false` always wins; otherwise verified routes (such as Z.AI Anthropic `glm-5.4`)
+   * auto-enable vision while unverified or legacy text-only routes stay off. */
+  get vision(): boolean {
+    if (this.data.vision === true) return true;
+    if (this.data.vision === false) return false;
+    if (
+      this.provider === "anthropic"
+      && /^glm-5\.4(?:$|-)/i.test(this.model)
+      && /^https:\/\/api\.z\.ai\/api\/anthropic(?:\/|$)/i.test(this.baseUrl)
+    ) {
+      return true;
+    }
+    return false;
+  }
   /** Image wire format: "openai" (image_url content-part) | "img-tag" (<img> in the content string) |
    * "auto" (img-tag for an NVIDIA base_url, which ignores the OpenAI part; openai otherwise). */
   get imageFormat(): string { return String(this.data.image_format ?? "auto"); }

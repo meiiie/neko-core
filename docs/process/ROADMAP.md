@@ -1,6 +1,6 @@
 # Neko Core roadmap
 
-## Current status (2026-12-31) - v2.1.0 prepared; v2.0.1 published
+## Current status (2026-12-31) - v2.2.0 prepared; v2.1.0 published
 
 Neko Core is a production terminal agent with a stable public CLI, embeddable core, and ACP v1 server.
 The current 1.x platform includes:
@@ -25,8 +25,20 @@ The current 1.x platform includes:
 - resumable, disk-streamed release downloads plus compressed transfer artifacts, with final binary digest and
   embedded-version verification before atomic activation.
 
-**Branch:** `main`. **Current release:** [v2.0.1](https://github.com/meiiie/neko-core/releases/tag/v2.0.1); v2.1.0 is prepared, not yet published.
-Publication verified for prior baseline: latest points to v2.0.1, with all 17 release assets.
+**Branch:** `main`. **Current release:** [v2.1.0](https://github.com/meiiie/neko-core/releases/tag/v2.1.0); v2.2.0 is prepared, not yet published.
+Publication verified for prior baseline: latest points to v2.1.0, with all 17 release assets.
+
+The v2.2.0 release upgrades **Neko Live** (`neko live` and `/live`) with
+Freefall-grade desktop precision and speed: opt-in structured JSON UIA geometry
+and exact `runtimeId` targeting in `resident-uia.ps1` (eliminating fabricated
+highlight boxes and wildcard semantic fallbacks), crisp 1280px JPEG capture with
+verified Z.AI `glm-5.4` native vision auto-detection, zero-LLM bilingual
+Vietnamese/English instant commands (`src/core/live-instant.ts`), 5-verdict
+post-action read-back verification (`src/core/live-readback.ts`) blocking
+premature completion across all paths, process-bound Private App UIA-only
+isolation (`--private <app>`, `/live private <app>`, HUD `Pin`), monotonic step
+timing telemetry, and a compact 580px Skydive-style floating HUD clamped to the
+active monitor `WorkingArea`. See [candidate record](RELEASE-2.2.0.md).
 
 The v2.1.0 release adds **Neko Live** (`neko live` and `/live`), a floating
 desktop companion built around two capture-excluded Windows 11 native surfaces
