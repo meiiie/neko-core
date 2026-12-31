@@ -201,6 +201,257 @@ export function parseScreenshotMeta(raw: string): CaptureMeta {
   };
 }
 
+export type ResidentLiveRequestMapping =
+  | { readonly ok: true; readonly request: UiaRequest; readonly targetRect?: LiveElementRef["rect"] }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Pure mapper from a validated LiveCommand to a resident-uia request with 3-tier non-hijacking input:
+ * 1. Semantic UIA (`invoke`/`toggle`) first — even when the planner emits `click_ref` on a UIA control.
+ * 2. Semantic UIA `ScrollPattern` with cursor-preserving wheel fallback (`inputBackend: "preserve"`) for `scroll`.
+ * 3. Cursor-preserving tagged click (`inputBackend: "preserve"`) for raw pixel `click` or non-UIA controls.
+ */
+export function buildResidentLiveRequest(
+  command: LiveCommand,
+  observation: LiveObservation,
+  inputPolicy: ComputerInputPolicy,
+  privateWindow: LiveWindowIdentity | null,
+): ResidentLiveRequestMapping {
+  const resolveRef = (id: number) => observation.elements.find((el) => el.id === id);
+  const bound = privateWindow ?? observation.windowIdentity ?? null;
+  const boundFields: Partial<UiaRequest> = bound?.hwnd
+    ? {
+        targetHwnd: bound.hwnd,
+        targetPid: bound.pid,
+        targetProcessStart: bound.processStart,
+        strictPrivate: Boolean(privateWindow),
+      }
+    : { strictPrivate: Boolean(privateWindow) };
+
+  switch (command.op) {
+    case "wait":
+      return { ok: true, request: { action: "wait", durationMs: command.ms, inputPolicy: "background" } };
+
+    case "invoke": {
+      if (command.target.kind === "ref") {
+        const el = resolveRef(command.target.id);
+        if (!el) return { ok: false, error: `element @${command.target.id} not found in frame ${observation.frameId}` };
+        return {
+          ok: true,
+          targetRect: el.rect,
+          request: {
+            action: "invoke",
+            name: el.name,
+            runtimeId: el.runtimeId,
+            window: el.windowTitle,
+            presence: false,
+            noPhysicalFallback: true,
+            inputPolicy,
+            ...boundFields,
+          },
+        };
+      }
+      return {
+        ok: true,
+        request: {
+          action: "invoke",
+          name: command.target.name,
+          window: privateWindow ? undefined : command.target.window,
+          presence: false,
+          noPhysicalFallback: true,
+          inputPolicy,
+          ...boundFields,
+        },
+      };
+    }
+
+    case "setvalue": {
+      if (command.target.kind === "ref") {
+        const el = resolveRef(command.target.id);
+        if (!el) return { ok: false, error: `element @${command.target.id} not found in frame ${observation.frameId}` };
+        return {
+          ok: true,
+          targetRect: el.rect,
+          request: {
+            action: "setvalue",
+            name: el.name,
+            runtimeId: el.runtimeId,
+            value: command.value,
+            window: el.windowTitle,
+            presence: false,
+            inputPolicy,
+            ...boundFields,
+          },
+        };
+      }
+      return {
+        ok: true,
+        request: {
+          action: "setvalue",
+          name: command.target.name,
+          value: command.value,
+          window: privateWindow ? undefined : command.target.window,
+          presence: false,
+          inputPolicy,
+          ...boundFields,
+        },
+      };
+    }
+
+    case "toggle": {
+      if (command.target.kind === "ref") {
+        const el = resolveRef(command.target.id);
+        if (!el) return { ok: false, error: `element @${command.target.id} not found in frame ${observation.frameId}` };
+        return {
+          ok: true,
+          targetRect: el.rect,
+          request: {
+            action: "toggle",
+            name: el.name,
+            runtimeId: el.runtimeId,
+            window: el.windowTitle,
+            presence: false,
+            inputPolicy,
+            ...boundFields,
+          },
+        };
+      }
+      return {
+        ok: true,
+        request: {
+          action: "toggle",
+          name: command.target.name,
+          window: privateWindow ? undefined : command.target.window,
+          presence: false,
+          inputPolicy,
+          ...boundFields,
+        },
+      };
+    }
+
+    case "click":
+      return {
+        ok: true,
+        request: {
+          action: "click",
+          x: command.x,
+          y: command.y,
+          inputBackend: "preserve",
+          presence: false,
+          inputPolicy,
+          ...boundFields,
+        },
+      };
+
+    case "click_ref": {
+      const el = resolveRef(command.refId);
+      if (!el) return { ok: false, error: `element @${command.refId} not found in frame ${observation.frameId}` };
+      if (el.verb === "invoke") {
+        return {
+          ok: true,
+          targetRect: el.rect,
+          request: {
+            action: "invoke",
+            name: el.name,
+            runtimeId: el.runtimeId,
+            window: el.windowTitle,
+            presence: false,
+            noPhysicalFallback: true,
+            inputPolicy,
+            ...boundFields,
+          },
+        };
+      }
+      if (el.verb === "toggle") {
+        return {
+          ok: true,
+          targetRect: el.rect,
+          request: {
+            action: "toggle",
+            name: el.name,
+            runtimeId: el.runtimeId,
+            window: el.windowTitle,
+            presence: false,
+            inputPolicy,
+            ...boundFields,
+          },
+        };
+      }
+      return {
+        ok: true,
+        targetRect: el.rect,
+        request: {
+          action: "click",
+          x: Math.round(el.rect.x + el.rect.width / 2),
+          y: Math.round(el.rect.y + el.rect.height / 2),
+          inputBackend: "preserve",
+          window: el.windowTitle,
+          presence: false,
+          inputPolicy,
+          ...boundFields,
+        },
+      };
+    }
+
+    case "type": {
+      let targetName: string | undefined;
+      let targetRect: LiveElementRef["rect"] | undefined;
+      if (command.target?.kind === "ref") {
+        const el = resolveRef(command.target.id);
+        if (!el) return { ok: false, error: `element @${command.target.id} not found in frame ${observation.frameId}` };
+        targetName = el.name;
+        targetRect = el.rect;
+      } else if (command.target?.kind === "name") {
+        targetName = command.target.name;
+      }
+      return {
+        ok: true,
+        targetRect,
+        request: {
+          action: "type",
+          name: targetName,
+          text: command.text,
+          window: privateWindow ? undefined : observation.windowTitle,
+          presence: false,
+          inputPolicy,
+          ...boundFields,
+        },
+      };
+    }
+
+    case "press":
+      return {
+        ok: true,
+        request: {
+          action: "key",
+          keys: command.keys,
+          window: privateWindow ? undefined : observation.windowTitle,
+          presence: false,
+          inputPolicy,
+          ...boundFields,
+        },
+      };
+
+    case "scroll":
+      return {
+        ok: true,
+        request: {
+          action: "scroll",
+          direction: command.direction,
+          amount: command.amount,
+          inputBackend: "preserve",
+          window: privateWindow ? undefined : observation.windowTitle,
+          presence: false,
+          inputPolicy,
+          ...boundFields,
+        },
+      };
+
+    default:
+      return { ok: false, error: `command '${command.op}' is not a desktop execution operation` };
+  }
+}
+
 export class WindowsLiveComputer implements LiveCapturePort, LiveExecutorPort {
   private readonly host: ResidentUiaHost;
   private frameCounter = 0;
@@ -373,7 +624,7 @@ export class WindowsLiveComputer implements LiveCapturePort, LiveExecutorPort {
       signal?: AbortSignal;
     },
   ): Promise<LiveExecutionResult> {
-    const mapped = this.toResidentRequest(command, observation, options.inputPolicy, options.privateWindow ?? null);
+    const mapped = buildResidentLiveRequest(command, observation, options.inputPolicy, options.privateWindow ?? null);
     if (!mapped.ok) {
       return { ok: false, mutated: false, detail: mapped.error };
     }
@@ -415,213 +666,6 @@ export class WindowsLiveComputer implements LiveCapturePort, LiveExecutorPort {
 
   async dispose(): Promise<void> {
     await this.host.dispose();
-  }
-
-  private toResidentRequest(
-    command: LiveCommand,
-    observation: LiveObservation,
-    inputPolicy: ComputerInputPolicy,
-    privateWindow: LiveWindowIdentity | null,
-  ): { ok: true; request: UiaRequest; targetRect?: LiveElementRef["rect"] } | { ok: false; error: string } {
-    const resolveRef = (id: number) => observation.elements.find((el) => el.id === id);
-    const bound = privateWindow ?? observation.windowIdentity ?? null;
-    const boundFields: Partial<UiaRequest> = bound?.hwnd
-      ? {
-          targetHwnd: bound.hwnd,
-          targetPid: bound.pid,
-          targetProcessStart: bound.processStart,
-          strictPrivate: Boolean(privateWindow),
-        }
-      : { strictPrivate: Boolean(privateWindow) };
-
-    switch (command.op) {
-      case "wait":
-        return { ok: true, request: { action: "wait", durationMs: command.ms, inputPolicy: "background" } };
-
-      case "invoke": {
-        if (command.target.kind === "ref") {
-          const el = resolveRef(command.target.id);
-          if (!el) return { ok: false, error: `element @${command.target.id} not found in frame ${observation.frameId}` };
-          return {
-            ok: true,
-            targetRect: el.rect,
-            request: {
-              action: "invoke",
-              name: el.name,
-              runtimeId: el.runtimeId,
-              window: el.windowTitle,
-              presence: false,
-              noPhysicalFallback: true,
-              inputPolicy,
-              ...boundFields,
-            },
-          };
-        }
-        return {
-          ok: true,
-          request: {
-            action: "invoke",
-            name: command.target.name,
-            window: privateWindow ? undefined : command.target.window,
-            presence: false,
-            noPhysicalFallback: true,
-            inputPolicy,
-            ...boundFields,
-          },
-        };
-      }
-
-      case "setvalue": {
-        if (command.target.kind === "ref") {
-          const el = resolveRef(command.target.id);
-          if (!el) return { ok: false, error: `element @${command.target.id} not found in frame ${observation.frameId}` };
-          return {
-            ok: true,
-            targetRect: el.rect,
-            request: {
-              action: "setvalue",
-              name: el.name,
-              runtimeId: el.runtimeId,
-              value: command.value,
-              window: el.windowTitle,
-              presence: false,
-              inputPolicy,
-              ...boundFields,
-            },
-          };
-        }
-        return {
-          ok: true,
-          request: {
-            action: "setvalue",
-            name: command.target.name,
-            value: command.value,
-            window: privateWindow ? undefined : command.target.window,
-            presence: false,
-            inputPolicy,
-            ...boundFields,
-          },
-        };
-      }
-
-      case "toggle": {
-        if (command.target.kind === "ref") {
-          const el = resolveRef(command.target.id);
-          if (!el) return { ok: false, error: `element @${command.target.id} not found in frame ${observation.frameId}` };
-          return {
-            ok: true,
-            targetRect: el.rect,
-            request: {
-              action: "toggle",
-              name: el.name,
-              runtimeId: el.runtimeId,
-              window: el.windowTitle,
-              presence: false,
-              inputPolicy,
-              ...boundFields,
-            },
-          };
-        }
-        return {
-          ok: true,
-          request: {
-            action: "toggle",
-            name: command.target.name,
-            window: privateWindow ? undefined : command.target.window,
-            presence: false,
-            inputPolicy,
-            ...boundFields,
-          },
-        };
-      }
-
-      case "click":
-        return {
-          ok: true,
-          request: {
-            action: "click",
-            x: command.x,
-            y: command.y,
-            presence: false,
-            inputPolicy,
-            ...boundFields,
-          },
-        };
-
-      case "click_ref": {
-        const el = resolveRef(command.refId);
-        if (!el) return { ok: false, error: `element @${command.refId} not found in frame ${observation.frameId}` };
-        return {
-          ok: true,
-          targetRect: el.rect,
-          request: {
-            action: "click",
-            x: Math.round(el.rect.x + el.rect.width / 2),
-            y: Math.round(el.rect.y + el.rect.height / 2),
-            window: el.windowTitle,
-            presence: false,
-            inputPolicy,
-            ...boundFields,
-          },
-        };
-      }
-
-      case "type": {
-        let targetName: string | undefined;
-        let targetRect: LiveElementRef["rect"] | undefined;
-        if (command.target?.kind === "ref") {
-          const el = resolveRef(command.target.id);
-          if (!el) return { ok: false, error: `element @${command.target.id} not found in frame ${observation.frameId}` };
-          targetName = el.name;
-          targetRect = el.rect;
-        } else if (command.target?.kind === "name") {
-          targetName = command.target.name;
-        }
-        return {
-          ok: true,
-          targetRect,
-          request: {
-            action: "type",
-            name: targetName,
-            text: command.text,
-            window: privateWindow ? undefined : observation.windowTitle,
-            presence: false,
-            inputPolicy,
-            ...boundFields,
-          },
-        };
-      }
-
-      case "press":
-        return {
-          ok: true,
-          request: {
-            action: "key",
-            keys: command.keys,
-            window: privateWindow ? undefined : observation.windowTitle,
-            presence: false,
-            inputPolicy,
-            ...boundFields,
-          },
-        };
-
-      case "scroll":
-        return {
-          ok: true,
-          request: {
-            action: "scroll",
-            direction: command.direction,
-            amount: command.amount,
-            window: privateWindow ? undefined : observation.windowTitle,
-            presence: false,
-            inputPolicy,
-            ...boundFields,
-          },
-        };
-
-      default:
-        return { ok: false, error: `command '${command.op}' is not a desktop execution operation` };
-    }
   }
 }
 

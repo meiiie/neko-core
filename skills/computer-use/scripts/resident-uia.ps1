@@ -17,6 +17,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
 public static class NekoResidentInputNative {
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public UIntPtr dwExtraInfo; }
   [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public UIntPtr dwExtraInfo; }
@@ -28,6 +29,8 @@ public static class NekoResidentInputNative {
   }
   [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public INPUTUNION U; }
 
+  public const uint NEKO_EVENT_TAG = 0x4E454B4Fu;
+
   [DllImport("user32.dll", SetLastError=true)] static extern uint SendInput(uint count, INPUT[] inputs, int size);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -35,15 +38,18 @@ public static class NekoResidentInputNative {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, IntPtr processId);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] static extern bool AttachThreadInput(uint attach, uint attachTo, bool value);
   [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hwnd);
   [DllImport("user32.dll")] static extern IntPtr SetActiveWindow(IntPtr hwnd);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT pt);
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT pt);
 
   const uint INPUT_MOUSE=0, INPUT_KEYBOARD=1, KEYUP=0x0002, UNICODE=0x0004, EXTENDED=0x0001;
   static INPUT Key(ushort vk, ushort scan, uint flags) {
-    INPUT i=new INPUT(); i.type=INPUT_KEYBOARD; i.U.ki.wVk=vk; i.U.ki.wScan=scan; i.U.ki.dwFlags=flags; return i;
+    INPUT i=new INPUT(); i.type=INPUT_KEYBOARD; i.U.ki.wVk=vk; i.U.ki.wScan=scan; i.U.ki.dwFlags=flags; i.U.ki.dwExtraInfo=new UIntPtr(NEKO_EVENT_TAG); return i;
   }
   static void Send(List<INPUT> items) {
     INPUT[] input=items.ToArray();
@@ -83,16 +89,101 @@ public static class NekoResidentInputNative {
     return GetAncestor(GetForegroundWindow(),2) == GetAncestor(hwnd,2);
   }
   static INPUT Mouse(uint flags, int x, int y) {
-    INPUT i=new INPUT(); i.type=INPUT_MOUSE; i.U.mi.dx=x; i.U.mi.dy=y; i.U.mi.dwFlags=flags; return i;
+    return MouseWithData(flags, x, y, 0);
+  }
+  static INPUT MouseWithData(uint flags, int x, int y, uint mouseData) {
+    INPUT i=new INPUT(); i.type=INPUT_MOUSE; i.U.mi.dx=x; i.U.mi.dy=y; i.U.mi.mouseData=mouseData; i.U.mi.dwFlags=flags; i.U.mi.dwExtraInfo=new UIntPtr(NEKO_EVENT_TAG); return i;
+  }
+  static void NormalizeVirtualPoint(int x, int y, out int nx, out int ny) {
+    int left=GetSystemMetrics(76), top=GetSystemMetrics(77), width=GetSystemMetrics(78), height=GetSystemMetrics(79);
+    nx=(int)Math.Round((double)(x-left)*65535.0/Math.Max(width-1,1));
+    ny=(int)Math.Round((double)(y-top)*65535.0/Math.Max(height-1,1));
   }
   public static void MoveMouse(int x,int y) {
-    int left=GetSystemMetrics(76), top=GetSystemMetrics(77), width=GetSystemMetrics(78), height=GetSystemMetrics(79);
-    int nx=(int)((long)(x-left)*65535/Math.Max(width-1,1));
-    int ny=(int)((long)(y-top)*65535/Math.Max(height-1,1));
+    int nx, ny;
+    NormalizeVirtualPoint(x, y, out nx, out ny);
     Send(new List<INPUT>{Mouse(0x8001|0x4000,nx,ny)});
   }
   public static void MouseDown(){ Send(new List<INPUT>{Mouse(0x0002,0,0)}); }
   public static void MouseUp(){ Send(new List<INPUT>{Mouse(0x0004,0,0)}); }
+  public static bool IsPointOwnedBy(IntPtr rootHwnd, int x, int y, bool strictRoot) {
+    if (rootHwnd == IntPtr.Zero) return true;
+    POINT pt; pt.X = x; pt.Y = y;
+    IntPtr hit = WindowFromPoint(pt);
+    if (hit == IntPtr.Zero) return false;
+    IntPtr targetRoot = GetAncestor(rootHwnd, 2);
+    IntPtr hitRoot = GetAncestor(hit, 2);
+    if (hitRoot != IntPtr.Zero && targetRoot != IntPtr.Zero && hitRoot == targetRoot) return true;
+    if (strictRoot) return false;
+    uint hitPid = 0, targetPid = 0;
+    GetWindowThreadProcessId(hit, out hitPid);
+    GetWindowThreadProcessId(rootHwnd, out targetPid);
+    return hitPid != 0 && hitPid == targetPid;
+  }
+  public static string ClickPreservingCursor(IntPtr rootHwnd, int x, int y, bool checkOwner, bool strictRoot) {
+    if (checkOwner && !IsPointOwnedBy(rootHwnd, x, y, strictRoot)) {
+      throw new InvalidOperationException("needs_interaction: target point is occluded by another window");
+    }
+    POINT orig;
+    bool hasOrig = GetCursorPos(out orig);
+    int tx, ty;
+    NormalizeVirtualPoint(x, y, out tx, out ty);
+    Send(new List<INPUT>{ Mouse(0x8001|0x4000, tx, ty), Mouse(0x0002, 0, 0), Mouse(0x0004, 0, 0) });
+    System.Threading.Thread.Sleep(18);
+    if (hasOrig) {
+      POINT now;
+      if (GetCursorPos(out now)) {
+        int ddx = now.X - x;
+        int ddy = now.Y - y;
+        if ((ddx * ddx + ddy * ddy) <= (8 * 8)) {
+          int ox, oy;
+          NormalizeVirtualPoint(orig.X, orig.Y, out ox, out oy);
+          Send(new List<INPUT>{ Mouse(0x8001|0x4000, ox, oy) });
+          return "restored";
+        }
+        return "yielded";
+      }
+    }
+    return "sent";
+  }
+  public static string ScrollPreservingCursor(IntPtr rootHwnd, int screenX, int screenY, string direction, int amount, bool checkOwner, bool strictRoot) {
+    uint wheelFlag;
+    int delta;
+    if (direction == "up") { wheelFlag = 0x0800; delta = 120; }
+    else if (direction == "down") { wheelFlag = 0x0800; delta = -120; }
+    else if (direction == "right") { wheelFlag = 0x1000; delta = 120; }
+    else if (direction == "left") { wheelFlag = 0x1000; delta = -120; }
+    else throw new ArgumentException("scroll direction must be up, down, left, or right");
+    if (checkOwner && !IsPointOwnedBy(rootHwnd, screenX, screenY, strictRoot)) {
+      throw new InvalidOperationException("needs_interaction: scroll target is occluded by another window");
+    }
+    POINT orig;
+    bool hasOrig = GetCursorPos(out orig);
+    int tx, ty;
+    NormalizeVirtualPoint(screenX, screenY, out tx, out ty);
+    int steps = Math.Min(Math.Max(amount, 1), 20);
+    uint uDelta = unchecked((uint)delta);
+    var batch = new List<INPUT>(1 + steps * 3);
+    batch.Add(Mouse(0x8001|0x4000, tx, ty));
+    for (int i = 0; i < steps * 3; i++) batch.Add(MouseWithData(wheelFlag, 0, 0, uDelta));
+    Send(batch);
+    System.Threading.Thread.Sleep(18);
+    if (hasOrig) {
+      POINT now;
+      if (GetCursorPos(out now)) {
+        int ddx = now.X - screenX;
+        int ddy = now.Y - screenY;
+        if ((ddx * ddx + ddy * ddy) <= (8 * 8)) {
+          int ox, oy;
+          NormalizeVirtualPoint(orig.X, orig.Y, out ox, out oy);
+          Send(new List<INPUT>{ Mouse(0x8001|0x4000, ox, oy) });
+          return "restored";
+        }
+        return "yielded";
+      }
+    }
+    return "sent";
+  }
 }
 
 public static class NekoResidentTouch {
@@ -842,7 +933,8 @@ function Invoke-UiaRequest($request) {
   $name = [string]$request.name
   $value = [string]$request.value
   $text = [string]$request.text
-  $backend = if ([string]$request.inputBackend -eq 'sendinput') { 'sendinput' } else { 'inject' }
+  $rawBackend = [string]$request.inputBackend
+  $backend = if ($rawBackend -in @('sendinput', 'preserve', 'post', 'inject')) { $rawBackend } else { 'inject' }
   $max = if ($request.max) { [Math]::Min([Math]::Max([int]$request.max, 1), 500) } else { 120 }
   $auditName = switch ($action) {
     'click' { if ($null -ne $request.mark) { "mark $($request.mark)" } else { "$($request.x),$($request.y)" } }
@@ -1213,18 +1305,35 @@ function Invoke-UiaRequest($request) {
         $x = [int]$request.x; $y = [int]$request.y
       }
       Assert-AgentPresence $request 'click' $x $y $inputPolicy
-      if ($request.window) { [void](Focus-InputTarget $root) }
-      $before = Get-TreeSignature $root
-      if ($backend -eq 'sendinput') {
+      $strictPrivate = ($request.strictPrivate -is [bool]) -and $request.strictPrivate
+      $rootHwnd = [IntPtr]$root.Current.NativeWindowHandle
+      if ($backend -eq 'preserve') {
+        if ($request.window -and -not $strictPrivate -and -not [NekoResidentInputNative]::IsPointOwnedBy($rootHwnd, $x, $y, $false)) {
+          [void](Focus-InputTarget $root)
+          Start-Sleep -Milliseconds 30
+        }
+        $before = Get-TreeSignature $root
+        $checkOwner = ($null -ne $request.targetHwnd -or [bool]$request.window -or $strictPrivate)
+        if ($checkOwner -and -not [NekoResidentInputNative]::IsPointOwnedBy($rootHwnd, $x, $y, $strictPrivate)) {
+          throw 'needs_interaction: target point is occluded by another window'
+        }
+        $outcome = [NekoResidentInputNative]::ClickPreservingCursor($rootHwnd, $x, $y, $checkOwner, $strictPrivate)
+        $lines = New-Object 'System.Collections.Generic.List[string]'
+        $lines.Add("clicked $x,$y (cursor $outcome)")
+      } elseif ($backend -eq 'sendinput') {
+        if ($request.window) { [void](Focus-InputTarget $root) }
+        $before = Get-TreeSignature $root
         [NekoResidentInputNative]::MoveMouse($x, $y)
         Start-Sleep -Milliseconds 70
         [NekoResidentInputNative]::MouseDown(); [NekoResidentInputNative]::MouseUp()
         $lines = New-Object 'System.Collections.Generic.List[string]'
         $lines.Add("clicked $x,$y (SendInput; system cursor moved)")
       } else {
+        if ($request.window) { [void](Focus-InputTarget $root) }
+        $before = Get-TreeSignature $root
         Send-TouchTap $x $y
         $lines = New-Object 'System.Collections.Generic.List[string]'
-        $lines.Add("tapped $x,$y (touch; mouse not moved)")
+        $lines.Add("tapped $x,$y (touch)")
       }
       foreach ($line in (Get-TreeChangeReport $root $before)) { $lines.Add($line) }
       return $lines.ToArray()
@@ -1235,12 +1344,61 @@ function Invoke-UiaRequest($request) {
       if ($request.window) { [void](Focus-InputTarget $root) }
       Send-Points $points $backend
       if ($backend -eq 'sendinput') { return 'stroke done (SendInput; system cursor moved); re-perceive to verify' }
-      return 'stroke done (touch; mouse not moved); re-perceive to verify'
+      return 'stroke done (touch); re-perceive to verify'
     }
     'scroll' {
       $direction = [string]$request.direction
-      $amount = if ($request.amount) { [int]$request.amount } else { 1 }
+      $amount = if ($request.amount) { [Math]::Min([Math]::Max([int]$request.amount, 1), 20) } else { 1 }
       Assert-AgentPresence $request 'scroll' -1 -1 $inputPolicy
+      if ($backend -in @('preserve', 'post')) {
+        # Tier 1: semantic UIA ScrollPattern (zero cursor movement, zero focus stealing, works even in background).
+        $uiaScrolled = $false
+        try {
+          $cond = New-Object System.Windows.Automation.PropertyCondition($A::IsScrollPatternAvailableProperty, $true)
+          $candidates = $root.FindAll($TS::Subtree, $cond)
+          $bestPattern = $null
+          $bestArea = -1.0
+          foreach ($cand in $candidates) {
+            try {
+              $sp = $cand.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+              if (-not $sp) { continue }
+              $canScroll = if ($direction -in @('up', 'down')) { [bool]$sp.Current.VerticallyScrollable } else { [bool]$sp.Current.HorizontallyScrollable }
+              if (-not $canScroll) { continue }
+              $r = $cand.Current.BoundingRectangle
+              $area = if (Test-FiniteRect $r) { $r.Width * $r.Height } else { 0.0 }
+              if ($area -gt $bestArea) { $bestArea = $area; $bestPattern = $sp }
+            } catch {}
+          }
+          if ($bestPattern) {
+            $SA = [System.Windows.Automation.ScrollAmount]
+            $hAmt = switch ($direction) { 'right' { $SA::LargeIncrement } 'left' { $SA::LargeDecrement } default { $SA::NoAmount } }
+            $vAmt = switch ($direction) { 'down' { $SA::LargeIncrement } 'up' { $SA::LargeDecrement } default { $SA::NoAmount } }
+            for ($i = 0; $i -lt $amount; $i++) { $bestPattern.Scroll($hAmt, $vAmt) }
+            $uiaScrolled = $true
+          }
+        } catch {}
+        if ($uiaScrolled) {
+          return "scrolled $direction x$amount (UIA ScrollPattern; cursor untouched); re-perceive to verify"
+        }
+        # Tier 2 fallback: tagged cursor-preserving wheel input (restores cursor to exact dx=0, dy=0).
+        $strictPrivate = ($request.strictPrivate -is [bool]) -and $request.strictPrivate
+        $handle = [IntPtr]$root.Current.NativeWindowHandle
+        if ($handle -eq [IntPtr]::Zero) { $handle = [NekoResidentInputNative]::GetForegroundWindow() }
+        $rect = New-Object NekoResidentInputNative+RECT
+        if (-not [NekoResidentInputNative]::GetWindowRect($handle, [ref]$rect)) { throw 'could not read target window bounds' }
+        $cx = if ($null -ne $request.x) { [int]$request.x } else { [int](($rect.Left + $rect.Right) / 2) }
+        $cy = if ($null -ne $request.y) { [int]$request.y } else { [int](($rect.Top + $rect.Bottom) / 2) }
+        if ($request.window -and -not $strictPrivate -and -not [NekoResidentInputNative]::IsPointOwnedBy($handle, $cx, $cy, $false)) {
+          [void](Focus-InputTarget $root)
+          Start-Sleep -Milliseconds 30
+        }
+        $checkOwner = ($null -ne $request.targetHwnd -or [bool]$request.window -or $strictPrivate)
+        if ($checkOwner -and -not [NekoResidentInputNative]::IsPointOwnedBy($handle, $cx, $cy, $strictPrivate)) {
+          throw 'needs_interaction: scroll target is occluded by another window'
+        }
+        $outcome = [NekoResidentInputNative]::ScrollPreservingCursor($handle, $cx, $cy, $direction, $amount, $checkOwner, $strictPrivate)
+        return "scrolled $direction x$amount (wheel; cursor $outcome); re-perceive to verify"
+      }
       $handle = Focus-InputTarget $root
       $rect = New-Object NekoResidentInputNative+RECT
       if (-not [NekoResidentInputNative]::GetWindowRect($handle, [ref]$rect)) { throw 'could not read target window bounds' }
@@ -1254,7 +1412,7 @@ function Invoke-UiaRequest($request) {
         default { throw 'scroll direction must be up, down, left, or right' }
       }
       for ($i = 0; $i -lt $amount; $i++) { Send-Points $points 'inject'; Start-Sleep -Milliseconds 80 }
-      return "scrolled $direction x$amount (touch; mouse not moved); re-perceive to verify"
+      return "scrolled $direction x$amount (touch); re-perceive to verify"
     }
     default { throw "unsupported resident UIA action: $action" }
   }

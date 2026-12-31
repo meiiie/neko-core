@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { BrowserVoiceSession } from "../src/adapters/browser-voice.ts";
 import { loadConfig } from "../src/adapters/config.ts";
-import { parseScreenshotMeta, parseUiaGeometry, parseUiaListOutput } from "../src/adapters/live-computer.ts";
+import { buildResidentLiveRequest, parseScreenshotMeta, parseUiaGeometry, parseUiaListOutput } from "../src/adapters/live-computer.ts";
 import { trustProject } from "../src/adapters/project-trust.ts";
 import { WindowsLiveCompanion } from "../src/adapters/windows-companion.ts";
 import {
@@ -772,18 +772,94 @@ test("BrowserVoiceSession supports recognition-only push-to-talk mode without TT
   ws.close();
 });
 
+test("buildResidentLiveRequest enforces 3-tier non-hijacking routing for click_ref, click, and scroll", () => {
+  const obs: LiveObservation = {
+    frameId: 3,
+    capturedAt: 1000,
+    windowTitle: "Report App",
+    windowIdentity: { hwnd: "0x00010010", pid: 4242, processStart: "123456", title: "Report App" },
+    screenWidth: 1920,
+    screenHeight: 1080,
+    originX: 0,
+    originY: 0,
+    elements: [
+      { id: 1, runtimeId: [42, 1], type: "Button", name: "Apply", verb: "invoke", rect: { x: 100, y: 200, width: 80, height: 30 }, enabled: true, windowTitle: "Report App" },
+      { id: 2, runtimeId: [42, 2], type: "CheckBox", name: "Export", verb: "toggle", rect: { x: 100, y: 240, width: 80, height: 24 }, enabled: true, windowTitle: "Report App" },
+      { id: 3, runtimeId: [42, 3], type: "Custom", name: "Canvas", verb: "needs_interaction", rect: { x: 300, y: 300, width: 100, height: 40 }, enabled: true, windowTitle: "Report App" },
+    ],
+    frameChanged: false,
+  };
+
+  // Tier 1: click_ref on UIA invoke/toggle routes through semantic UIA (zero cursor movement).
+  const refInvoke = buildResidentLiveRequest({ op: "click_ref", refId: 1 }, obs, "foreground", null);
+  expect(refInvoke.ok).toBe(true);
+  expect(refInvoke.ok ? refInvoke.request : null).toMatchObject({
+    action: "invoke",
+    name: "Apply",
+    runtimeId: [42, 1],
+    noPhysicalFallback: true,
+    targetHwnd: "0x00010010",
+  });
+
+  const refToggle = buildResidentLiveRequest({ op: "click_ref", refId: 2 }, obs, "foreground", null);
+  expect(refToggle.ok).toBe(true);
+  expect(refToggle.ok ? refToggle.request : null).toMatchObject({
+    action: "toggle",
+    name: "Export",
+    runtimeId: [42, 2],
+  });
+
+  // Tier 2: scroll uses UIA ScrollPattern + cursor-preserving wheel backend.
+  const scrollReq = buildResidentLiveRequest({ op: "scroll", direction: "down", amount: 2 }, obs, "foreground", null);
+  expect(scrollReq.ok).toBe(true);
+  expect(scrollReq.ok ? scrollReq.request : null).toMatchObject({
+    action: "scroll",
+    direction: "down",
+    amount: 2,
+    inputBackend: "preserve",
+  });
+
+  // Tier 3: raw pixel click and non-UIA click_ref use cursor-preserving tagged click backend.
+  const refCanvas = buildResidentLiveRequest({ op: "click_ref", refId: 3 }, obs, "foreground", null);
+  expect(refCanvas.ok).toBe(true);
+  expect(refCanvas.ok ? refCanvas.request : null).toMatchObject({
+    action: "click",
+    x: 350,
+    y: 320,
+    inputBackend: "preserve",
+  });
+
+  const rawClick = buildResidentLiveRequest({ op: "click", x: 512, y: 384 }, obs, "foreground", null);
+  expect(rawClick.ok).toBe(true);
+  expect(rawClick.ok ? rawClick.request : null).toMatchObject({
+    action: "click",
+    x: 512,
+    y: 384,
+    inputBackend: "preserve",
+    targetHwnd: "0x00010010",
+  });
+});
+
 test("Windows live companion scripts preserve security invariants and UTF-8 i18n packs", () => {
   const guideSrc = readFileSync(join(scriptsDir, "live-guide.ps1"), "utf8");
   const hudSrc = readFileSync(join(scriptsDir, "live-hud.ps1"), "utf8");
+  const uiaSrc = readFileSync(join(scriptsDir, "resident-uia.ps1"), "utf8");
   expect(guideSrc).toContain("WDA_EXCLUDEFROMCAPTURE");
   expect(guideSrc).toContain("VirtualScreen");
   expect(guideSrc).toContain("SetWindowsHookEx(13,");
   expect(guideSrc).toContain("SetWindowsHookEx(14,");
   expect(guideSrc).toContain("NekoGuideStdinPump");
   expect(guideSrc).toContain("DoubleEscTriggered");
+  expect(guideSrc).toContain("NEKO_EVENT_TAG = 0x4E454B4Fu");
+  expect(guideSrc).toContain("(24 * 24)");
   expect(guideSrc).toContain("Add_Load");
   expect(guideSrc).not.toContain("Add_Shown");
   expect(guideSrc.match(/\bAdd-Type\b/g)?.length).toBe(1);
+  expect(uiaSrc).toContain("NEKO_EVENT_TAG = 0x4E454B4Fu");
+  expect(uiaSrc).toContain("ClickPreservingCursor");
+  expect(uiaSrc).toContain("ScrollPreservingCursor");
+  expect(uiaSrc).toContain("IsScrollPatternAvailableProperty");
+  expect(uiaSrc).not.toContain("(touch; mouse not moved)");
   expect(hudSrc).toContain("WDA_EXCLUDEFROMCAPTURE");
   expect(hudSrc).toContain("RegisterHotKey");
   expect(hudSrc).toContain("ShowWithoutActivation");

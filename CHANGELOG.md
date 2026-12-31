@@ -6,6 +6,20 @@ All notable changes to Neko Core are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-31
+
+### Fixed
+
+- **Non-hijacking Windows 11 Live cursor input and instant 24px user takeover** (`skills/computer-use/scripts/resident-uia.ps1`, `skills/computer-use/scripts/live-guide.ps1`, `src/adapters/live-computer.ts`):
+  - **Tier 1 semantic UIA fast-path for `click_ref` and `scroll`**: `WindowsLiveComputer` (`buildResidentLiveRequest`) now routes `click_ref` targeting UIA `invoke`/`toggle` controls directly through native UIA patterns (`noPhysicalFallback: true`, `runtimeId` bound) instead of physical clicks, and `resident-uia.ps1` `scroll` (`inputBackend: "preserve"`) uses native UIA `ScrollPattern` over the largest matching scrollable container first — executing with zero cursor movement (`dx=0, dy=0`) and zero window focus stealing.
+  - **Tier 2/3 cursor-preserving tagged input (`NEKO_EVENT_TAG = 0x4E454B4F`)**: replaces the broken touch-injection click/swipe path in Live mode (which caused Windows Touch-to-Mouse promotion to warp the user's cursor while failing to fire WPF `Button.Click`) with `NekoResidentInputNative::ClickPreservingCursor` and `ScrollPreservingCursor`. Every Neko `SendInput` mouse and keyboard record carries `dwExtraInfo = 0x4E454B4F`, verifies target window ownership via `WindowFromPoint` (`IsPointOwnedBy`, blocking occluded misclicks), checks for user hand movement (`<= 8px`) during the 18ms settle window, and restores the user's exact physical cursor coordinates (`dx=0, dy=0`) or yields immediately if the user moves.
+  - **Crisp 24px instant user override and remote-desktop takeover**: `live-guide.ps1` (`NekoLiveInputMonitor`) now filters only Neko's own `NEKO_EVENT_TAG` (`0x4E454B4F`) events rather than ignoring all injected events (`flags & 0x01`), preventing false takeovers during tagged cursor restoration while allowing both local hardware and remote desktop users to trigger immediate Drive takeover on a `24px` nudge (tightened from `64px`) or Double-Esc stop.
+  - Fixed misleading legacy touch status messages (`(touch; mouse not moved)` -> `(touch)`) in `resident-uia.ps1`.
+
+### Compatibility and limits
+
+- All 2.2.0, 2.1.x, 2.0.x, and 1.x CLI, session, ACP v1, background input policy, and public SDK contracts remain unchanged; zero new npm dependencies were added.
+
 ## [2.2.0] - 2026-12-31
 
 ### Added
