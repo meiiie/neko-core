@@ -1,4 +1,4 @@
-# Clicky-style agent-presence overlay, v4 (atomic UX pass).
+﻿# Clicky-style agent-presence overlay, v4 (atomic UX pass).
 #  - FLICKER-FREE custom double-buffered Form (composited off-screen, blitted atomically).
 #  - INDEPENDENT agent cursor: a blue triangle with its OWN position, driven by a TARGET FILE the agent writes;
 #    it FLIES there on an EASE-IN-OUT bezier arc (independent of the user's cursor), follows the user when idle.
@@ -30,10 +30,12 @@ public class Hk {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);   // frame the window Neko is using
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L; public int T; public int R; public int B; }
   [StructLayout(LayoutKind.Sequential)] public struct MS { public int x; public int y; public uint data; public uint flags; public uint time; public IntPtr extra; }
-  public static bool UserActed=false; static IntPtr H=IntPtr.Zero; static Proc _cb;
+  [StructLayout(LayoutKind.Sequential)] public struct KB { public uint vkCode; public uint scanCode; public uint flags; public uint time; public IntPtr extra; }
+  public static bool UserActed=false; static IntPtr H=IntPtr.Zero; static IntPtr KH=IntPtr.Zero; static Proc _cb; static Proc _kcb; static long _lastEscMs=0;
   static IntPtr Cb(int n, IntPtr w, IntPtr l){ if(n>=0){ MS s=(MS)Marshal.PtrToStructure(l,typeof(MS)); int m=w.ToInt32(); bool inj=(s.flags&0x01)!=0; if(!inj && (m==513||m==516)) UserActed=true; } return CallNextHookEx(H,n,w,l); }
-  public static void Install(){ _cb=Cb; H=SetWindowsHookEx(14,_cb,GetModuleHandle(null),0); }
-  public static void Remove(){ if(H!=IntPtr.Zero) UnhookWindowsHookEx(H); }
+  static IntPtr KCb(int n, IntPtr w, IntPtr l){ if(n>=0){ int m=w.ToInt32(); if(m==256||m==260){ KB k=(KB)Marshal.PtrToStructure(l,typeof(KB)); bool inj=(k.flags&0x10)!=0; if(!inj && k.vkCode==0x1B){ long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); if(_lastEscMs>0 && (now-_lastEscMs)<=1000){ UserActed=true; } _lastEscMs=now; } } } return CallNextHookEx(KH,n,w,l); }
+  public static void Install(){ _cb=Cb; H=SetWindowsHookEx(14,_cb,GetModuleHandle(null),0); _kcb=KCb; KH=SetWindowsHookEx(13,_kcb,GetModuleHandle(null),0); }
+  public static void Remove(){ if(H!=IntPtr.Zero) UnhookWindowsHookEx(H); if(KH!=IntPtr.Zero) UnhookWindowsHookEx(KH); }
 }
 "@
 $blue=[System.Drawing.Color]::FromArgb(255,51,128,255); $red=[System.Drawing.Color]::FromArgb(255,255,74,74); $key=[System.Drawing.Color]::FromArgb(255,1,2,3)
@@ -124,6 +126,8 @@ $timer.Add_Tick({
   $line=$null; if(Test-Path $targetFile){ $line=(Get-Content $targetFile -TotalCount 1 -ErrorAction SilentlyContinue) }
   if($line -and ($line -match '^\s*(-?\d+)\s*,\s*(-?\d+)\s*(\|(.*))?$')){
     $tx=[double]$matches[1]; $ty=[double]$matches[2]; if($matches[4]){ $script:label=$matches[4].Trim() } else { $script:label=$script:S.label }; $script:agentTarget=$true
+  } elseif($line -and ($line -match '^\s*\|(.+)$')){
+    $p=[System.Windows.Forms.Cursor]::Position; $tx=[double]$p.X+22; $ty=[double]$p.Y+16; $script:label=$matches[1].Trim(); $script:agentTarget=$false
   } else { $p=[System.Windows.Forms.Cursor]::Position; $tx=[double]$p.X+22; $ty=[double]$p.Y+16; $script:label=$script:S.label; $script:agentTarget=$false }
   $dx=$tx-$script:mx; $dy=$ty-$script:my; $dist=[Math]::Sqrt($dx*$dx+$dy*$dy)
   if(-not $script:flying -and $dist -gt 60){ $script:flying=$true; $script:ft=0.0; $script:sx=$script:mx;$script:sy=$script:my;$script:txp=$tx;$script:typ=$ty; $arc=[Math]::Min($dist*0.22,90.0); $script:cxp=($script:sx+$tx)/2; $script:cyp=(($script:sy+$ty)/2)-$arc }
