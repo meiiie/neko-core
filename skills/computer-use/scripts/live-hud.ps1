@@ -11,12 +11,9 @@ $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 
-try {
-  Add-Type 'using System; using System.Runtime.InteropServices; public static class NekoHudDpi { [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value); }'
-  [void][NekoHudDpi]::SetProcessDpiAwarenessContext([IntPtr](-4))
-} catch {}
-
 Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase
+# SoftwareOnly avoids D3D9ex/MILCore hangs with AllowsTransparency on headless/RDP/hybrid-GPU displays.
+[System.Windows.Media.RenderOptions]::ProcessRenderMode = [System.Windows.Interop.RenderMode]::SoftwareOnly
 Add-Type -ReferencedAssemblies PresentationCore,WindowsBase -TypeDefinition @"
 using System;
 using System.Collections.Concurrent;
@@ -387,6 +384,8 @@ $btnDeny.Add_Click({
 })
 
 $script:hwnd = [IntPtr]::Zero
+$script:timer = New-Object System.Windows.Threading.DispatcherTimer
+$script:timer.Interval = [TimeSpan]::FromMilliseconds(30)
 $window.Add_SourceInitialized({
   $interop = New-Object System.Windows.Interop.WindowInteropHelper($window)
   $script:hwnd = $interop.Handle
@@ -398,15 +397,14 @@ $window.Add_SourceInitialized({
     [NekoHudNative]::AttachHotkeyHook($script:hwnd)
   } catch {}
   [NekoHudStdinPump]::Start()
+  $script:timer.Start()
   Emit-HudEvent @{ event = "ready"; pid = $PID }
 })
 
-$timer = New-Object System.Windows.Threading.DispatcherTimer
-$timer.Interval = [TimeSpan]::FromMilliseconds(30)
-$timer.Add_Tick({
+$script:timer.Add_Tick({
   try {
     if ([NekoHudStdinPump]::Eof) {
-      $timer.Stop()
+      $script:timer.Stop()
       $window.Close()
       return
     }
@@ -494,7 +492,7 @@ $timer.Add_Tick({
           [void]$inputBox.Focus()
         }
         "exit" {
-          $timer.Stop()
+          $script:timer.Stop()
           $window.Close()
           return
         }
@@ -502,12 +500,15 @@ $timer.Add_Tick({
     }
   } catch {}
 })
-$timer.Start()
 
 try {
   [void]$window.ShowDialog()
+} catch {
+  [Console]::Error.WriteLine($_.Exception.ToString())
+  [Console]::Error.Flush()
+  throw
 } finally {
-  $timer.Stop()
+  $script:timer.Stop()
   if ($script:hwnd -ne [IntPtr]::Zero) {
     try { [void][NekoHudNative]::UnregisterHotKey($script:hwnd, [NekoHudNative]::HOTKEY_SUMMON_ID) } catch {}
   }
