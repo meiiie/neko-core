@@ -1,8 +1,9 @@
-# Neko Live Floating Desktop Companion HUD (Native Windows 11 WPF + Win32 Interop).
+# Neko Live Floating Desktop Companion HUD (Native Windows Win32/WinForms + GDI+ AntiAlias).
 # - Separate interactive HWND from live-guide.ps1 (clickable pill, composer, mode switcher, inline confirm, Stop).
+# - Uses WinForms + GDI+ (same zero-hang stack as live-guide.ps1) to avoid .NET 4.8 WPF MILCore/FontCache stalls
+#   on headless VMs, RDP sessions, and hybrid-GPU displays, while giving native Win32 IME + Win+H voice typing.
 # - Excluded from desktop screen capture via SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE = 0x11).
-# - Global summon hotkey Ctrl+Alt+N activates composer; idle/status updates never steal focus.
-# - Native WPF TextBox supports full Vietnamese Telex/VNI + Windows 11 Voice Typing (Win+H) + live ASR partial text.
+# - Global summon hotkey Ctrl+Alt+N handled in compiled C# WndProc (zero PowerShell re-entrancy).
 # - Pure JSON-lines stdin/stdout IPC; exits cleanly on stdin EOF.
 # - Pure ASCII source; Vietnamese labels are loaded from live-hud.i18n.txt (UTF-8).
 param([string]$sessionId = "live", [string]$initialMode = "guide")
@@ -11,46 +12,87 @@ $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 
-Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase
-# SoftwareOnly avoids D3D9ex/MILCore hangs with AllowsTransparency on headless/RDP/hybrid-GPU displays.
-[System.Windows.Media.RenderOptions]::ProcessRenderMode = [System.Windows.Interop.RenderMode]::SoftwareOnly
-Add-Type -ReferencedAssemblies PresentationCore,WindowsBase -TypeDefinition @"
+try {
+  Add-Type 'using System; using System.Runtime.InteropServices; public static class NekoHudDpi { [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value); }'
+  [void][NekoHudDpi]::SetProcessDpiAwarenessContext([IntPtr](-4))
+} catch {}
+
+Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @"
 using System;
 using System.Collections.Concurrent;
+using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Threading;
-using System.Windows.Interop;
+using System.Windows.Forms;
 
-public static class NekoHudNative {
+public class NekoLiveHudForm : Form {
   [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
-  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hwnd, int index);
-  [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr hwnd, int index, int value);
   [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint vk);
   [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hwnd, int id);
+  [DllImport("user32.dll")] public static extern bool ReleaseCapture();
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+
   public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
-  public const int GWL_EXSTYLE = -20;
-  public const int WS_EX_TOOLWINDOW = 0x00000080;
   public const uint MOD_ALT = 0x0001;
   public const uint MOD_CONTROL = 0x0002;
   public const uint MOD_NOREPEAT = 0x4000;
   public const uint VK_N = 0x4E;
   public const int WM_HOTKEY = 0x0312;
+  public const int WM_NCLBUTTONDOWN = 0x00A1;
+  public const int HTCAPTION = 0x02;
+  public const int EM_SETCUEBANNER = 0x1501;
   public const int HOTKEY_SUMMON_ID = 0x4E4B;
+
   public static int HotkeyTriggered = 0;
 
-  static IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) {
-    if (msg == WM_HOTKEY && wParam.ToInt32() == HOTKEY_SUMMON_ID) {
-      Interlocked.Exchange(ref HotkeyTriggered, 1);
-      handled = true;
-    }
-    return IntPtr.Zero;
+  public NekoLiveHudForm() {
+    this.SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
+    this.UpdateStyles();
   }
 
-  public static void AttachHotkeyHook(IntPtr hwnd) {
-    HwndSource source = HwndSource.FromHwnd(hwnd);
-    if (source != null) {
-      source.AddHook(new HwndSourceHook(WndProc));
+  protected override CreateParams CreateParams {
+    get {
+      CreateParams cp = base.CreateParams;
+      // WS_EX_TOOLWINDOW keeps the companion pill out of Alt-Tab and taskbar clutter.
+      cp.ExStyle |= 0x00000080;
+      return cp;
     }
+  }
+
+  protected override bool ShowWithoutActivation { get { return true; } }
+
+  protected override void WndProc(ref Message m) {
+    if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_SUMMON_ID) {
+      Interlocked.Exchange(ref HotkeyTriggered, 1);
+      return;
+    }
+    base.WndProc(ref m);
+  }
+
+  public void ApplyRoundedRegion(int radius) {
+    if (this.Width <= 4 || this.Height <= 4) return;
+    int d = Math.Max(2, radius * 2);
+    using (GraphicsPath path = new GraphicsPath()) {
+      path.AddArc(0, 0, d, d, 180, 90);
+      path.AddArc(this.Width - d, 0, d, d, 270, 90);
+      path.AddArc(this.Width - d, this.Height - d, d, d, 0, 90);
+      path.AddArc(0, this.Height - d, d, d, 90, 90);
+      path.CloseFigure();
+      Region old = this.Region;
+      this.Region = new Region(path);
+      if (old != null) old.Dispose();
+    }
+  }
+
+  public void BeginDrag() {
+    ReleaseCapture();
+    SendMessage(this.Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION, IntPtr.Zero);
+  }
+
+  public static void SetPlaceholder(TextBox box, string text) {
+    try { SendMessage(box.Handle, EM_SETCUEBANNER, (IntPtr)1, text); } catch {}
   }
 }
 
@@ -124,194 +166,210 @@ if (Test-Path $i18nPath) {
   } catch {}
 }
 
-$xaml = @"
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Neko Live"
-        Width="680"
-        SizeToContent="Height"
-        WindowStyle="None"
-        AllowsTransparency="True"
-        Background="Transparent"
-        Topmost="True"
-        ShowInTaskbar="False"
-        ShowActivated="False"
-        ResizeMode="NoResize">
-  <Window.Resources>
-    <Style x:Key="ModeBtn" TargetType="Button">
-      <Setter Property="Background" Value="#1E293B"/>
-      <Setter Property="Foreground" Value="#94A3B8"/>
-      <Setter Property="BorderThickness" Value="0"/>
-      <Setter Property="Padding" Value="9,4"/>
-      <Setter Property="Margin" Value="2,0"/>
-      <Setter Property="FontFamily" Value="Segoe UI"/>
-      <Setter Property="FontSize" Value="11.5"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style x:Key="ActionBtn" TargetType="Button">
-      <Setter Property="Background" Value="#1E293B"/>
-      <Setter Property="Foreground" Value="#E2E8F0"/>
-      <Setter Property="BorderThickness" Value="0"/>
-      <Setter Property="Padding" Value="10,5"/>
-      <Setter Property="FontFamily" Value="Segoe UI"/>
-      <Setter Property="FontSize" Value="11.5"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-  </Window.Resources>
+function HexColor([string]$hex) { return [System.Drawing.ColorTranslator]::FromHtml($hex) }
 
-  <Border Margin="8" Background="#EE0F172A" BorderBrush="#38BDF8" BorderThickness="1.2" CornerRadius="16">
-    <StackPanel Margin="12,10,12,10">
-      <!-- Top draggable companion pill -->
-      <Grid x:Name="DragBar" Background="Transparent">
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="Auto"/>
-          <ColumnDefinition Width="Auto"/>
-          <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="Auto"/>
-        </Grid.ColumnDefinitions>
+$cBg = HexColor "#0F172A"
+$cCard = HexColor "#1E293B"
+$cInput = HexColor "#162033"
+$cCyan = HexColor "#38BDF8"
+$cEmerald = HexColor "#34D399"
+$cText = HexColor "#F8FAFC"
+$cMuted = HexColor "#94A3B8"
+$cDim = HexColor "#64748B"
+$cConfirmBg = HexColor "#451A03"
+$cAmber = HexColor "#F59E0B"
+$cAmberText = HexColor "#FEF3C7"
+$cStopBg = HexColor "#BE123C"
+$cSendBg = HexColor "#0EA5E9"
+$cSendFg = HexColor "#082F49"
 
-        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-          <Ellipse x:Name="StatusDot" Width="10" Height="10" Fill="#34D399" Margin="2,0,8,0"/>
-          <TextBlock x:Name="BrandLabel" Text="NEKO LIVE" Foreground="#38BDF8" FontFamily="Segoe UI" FontSize="12.5" FontWeight="Bold" VerticalAlignment="Center"/>
-          <TextBlock x:Name="StatusText" Text="Ready" Foreground="#CBD5E1" FontFamily="Segoe UI" FontSize="11.5" Margin="10,0,0,0" VerticalAlignment="Center"/>
-        </StackPanel>
+$fBrand = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold)
+$fUi = New-Object System.Drawing.Font("Segoe UI", 9.0, [System.Drawing.FontStyle]::Regular)
+$fUiBold = New-Object System.Drawing.Font("Segoe UI", 8.5, [System.Drawing.FontStyle]::Bold)
+$fInput = New-Object System.Drawing.Font("Segoe UI", 10.0, [System.Drawing.FontStyle]::Regular)
+$fSmall = New-Object System.Drawing.Font("Segoe UI", 8.0, [System.Drawing.FontStyle]::Regular)
 
-        <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-          <Button x:Name="BtnGuide" Style="{StaticResource ModeBtn}" Content="Guide"/>
-          <Button x:Name="BtnBackground" Style="{StaticResource ModeBtn}" Content="Background"/>
-          <Button x:Name="BtnDryRun" Style="{StaticResource ModeBtn}" Content="Dry-run"/>
-          <Button x:Name="BtnDrive" Style="{StaticResource ModeBtn}" Content="Drive"/>
-        </StackPanel>
+$hudWidth = 700
+$pad = 14
+$innerW = $hudWidth - ($pad * 2)
 
-        <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
-          <Button x:Name="BtnClear" Style="{StaticResource ActionBtn}" Content="Clear" Margin="0,0,5,0" Background="#1E293B" Foreground="#94A3B8"/>
-          <Button x:Name="BtnMic" Style="{StaticResource ActionBtn}" Content="Mic" Margin="0,0,5,0" Background="#1E293B" Foreground="#38BDF8"/>
-          <Button x:Name="BtnStop" Style="{StaticResource ActionBtn}" Content="Stop" Background="#BE123C" Foreground="#FFF1F2"/>
-        </StackPanel>
-      </Grid>
+$form = New-Object NekoLiveHudForm
+$form.Text = "Neko Live"
+$form.FormBorderStyle = 'None'
+$form.TopMost = $true
+$form.ShowInTaskbar = $false
+$form.StartPosition = 'Manual'
+$form.BackColor = $cBg
+$form.Opacity = 0.96
+$form.Width = $hudWidth
+$form.Height = 128
 
-      <!-- Live reply / step activity strip -->
-      <Border x:Name="ActivityCard" Visibility="Collapsed" Margin="0,9,0,0" Padding="10,8" Background="#AA1E293B" CornerRadius="10" BorderBrush="#293548" BorderThickness="1">
-        <StackPanel>
-          <TextBlock x:Name="SayText" Text="" Foreground="#F8FAFC" FontFamily="Segoe UI" FontSize="13" TextWrapping="Wrap"/>
-          <TextBlock x:Name="StepLog" Text="" Foreground="#94A3B8" FontFamily="Segoe UI" FontSize="11.5" Margin="0,4,0,0" TextWrapping="Wrap"/>
-        </StackPanel>
-      </Border>
+$wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+$locX = [int][Math]::Max($wa.Left + 16, $wa.Left + [int](($wa.Width - $hudWidth) / 2))
+$locY = [int]($wa.Top + 18)
+$form.Location = New-Object System.Drawing.Point($locX, $locY)
 
-      <!-- Inline Always-Ask confirmation / screen consent strip -->
-      <Border x:Name="ConfirmCard" Visibility="Collapsed" Margin="0,9,0,0" Padding="10,9" Background="#451A03" CornerRadius="10" BorderBrush="#F59E0B" BorderThickness="1.2">
-        <Grid>
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*"/>
-            <ColumnDefinition Width="Auto"/>
-          </Grid.ColumnDefinitions>
-          <StackPanel Grid.Column="0" Margin="0,0,10,0">
-            <TextBlock x:Name="ConfirmHeading" Text="Confirmation" Foreground="#FCD34D" FontFamily="Segoe UI" FontSize="12" FontWeight="Bold"/>
-            <TextBlock x:Name="ConfirmBody" Text="" Foreground="#FEF3C7" FontFamily="Segoe UI" FontSize="12" Margin="0,3,0,0" TextWrapping="Wrap"/>
-          </StackPanel>
-          <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-            <Button x:Name="BtnDeny" Style="{StaticResource ActionBtn}" Content="Deny" Background="#334155" Foreground="#E2E8F0" Margin="0,0,6,0"/>
-            <Button x:Name="BtnAllow" Style="{StaticResource ActionBtn}" Content="Confirm" Background="#F59E0B" Foreground="#111827"/>
-          </StackPanel>
-        </Grid>
-      </Border>
+$script:dotColor = $cEmerald
+$form.Add_Paint({
+  param($s, $e)
+  $g = $e.Graphics
+  $g.SmoothingMode = 'AntiAlias'
+  $pen = New-Object System.Drawing.Pen $cCyan, 1.5
+  $g.DrawRectangle($pen, 1, 1, $form.Width - 3, $form.Height - 3)
+  $pen.Dispose()
+  $dotBr = New-Object System.Drawing.SolidBrush $script:dotColor
+  $g.FillEllipse($dotBr, $pad, 19, 10, 10)
+  $dotBr.Dispose()
+})
 
-      <!-- Command input composer -->
-      <Border Margin="0,9,0,0" Background="#162033" BorderBrush="#334155" BorderThickness="1" CornerRadius="11" Padding="10,6">
-        <Grid>
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*"/>
-            <ColumnDefinition Width="Auto"/>
-          </Grid.ColumnDefinitions>
-          <Grid Grid.Column="0">
-            <TextBlock x:Name="PlaceholderText" Text="Ask Neko..." Foreground="#64748B" FontFamily="Segoe UI" FontSize="13" VerticalAlignment="Center" IsHitTestVisible="False"/>
-            <TextBox x:Name="InputBox" Background="Transparent" Foreground="#F8FAFC" CaretBrush="#38BDF8" BorderThickness="0" FontFamily="Segoe UI" FontSize="13" VerticalContentAlignment="Center" AcceptsReturn="False"/>
-          </Grid>
-          <Button Grid.Column="1" x:Name="BtnSend" Style="{StaticResource ActionBtn}" Content="Send" Background="#0EA5E9" Foreground="#082F49" Margin="8,0,0,0" Padding="12,5"/>
-        </Grid>
-      </Border>
+function New-FlatBtn([string]$text, [int]$x, [int]$y, [int]$w, [int]$h, $bg, $fg) {
+  $b = New-Object System.Windows.Forms.Button
+  $b.Text = $text
+  $b.Location = New-Object System.Drawing.Point($x, $y)
+  $b.Size = New-Object System.Drawing.Size($w, $h)
+  $b.FlatStyle = 'Flat'
+  $b.FlatAppearance.BorderSize = 0
+  $b.BackColor = $bg
+  $b.ForeColor = $fg
+  $b.Font = $fUiBold
+  $b.Cursor = [System.Windows.Forms.Cursors]::Hand
+  $b.TabStop = $false
+  return $b
+}
 
-      <TextBlock x:Name="FooterHint" Text="" Foreground="#64748B" FontFamily="Segoe UI" FontSize="10.5" Margin="4,6,4,0"/>
-    </StackPanel>
-  </Border>
-</Window>
-"@
+# Top bar controls
+$lblBrand = New-Object System.Windows.Forms.Label
+$lblBrand.Text = $script:S.brand
+$lblBrand.ForeColor = $cCyan
+$lblBrand.BackColor = $cBg
+$lblBrand.Font = $fBrand
+$lblBrand.AutoSize = $true
+$lblBrand.Location = New-Object System.Drawing.Point(($pad + 16), 14)
 
-$reader = [System.Xml.XmlReader]::Create((New-Object System.IO.StringReader $xaml))
-$window = [Windows.Markup.XamlReader]::Load($reader)
+$lblStatus = New-Object System.Windows.Forms.Label
+$lblStatus.Text = $script:S.status_idle
+$lblStatus.ForeColor = $cMuted
+$lblStatus.BackColor = $cBg
+$lblStatus.Font = $fUi
+$lblStatus.AutoSize = $false
+$lblStatus.Size = New-Object System.Drawing.Size(130, 20)
+$lblStatus.Location = New-Object System.Drawing.Point(($pad + 96), 15)
 
-$dragBar = $window.FindName("DragBar")
-$statusDot = $window.FindName("StatusDot")
-$brandLabel = $window.FindName("BrandLabel")
-$statusText = $window.FindName("StatusText")
-$btnGuide = $window.FindName("BtnGuide")
-$btnBackground = $window.FindName("BtnBackground")
-$btnDryRun = $window.FindName("BtnDryRun")
-$btnDrive = $window.FindName("BtnDrive")
-$btnClear = $window.FindName("BtnClear")
-$btnMic = $window.FindName("BtnMic")
-$btnStop = $window.FindName("BtnStop")
-$activityCard = $window.FindName("ActivityCard")
-$sayText = $window.FindName("SayText")
-$stepLog = $window.FindName("StepLog")
-$confirmCard = $window.FindName("ConfirmCard")
-$confirmHeading = $window.FindName("ConfirmHeading")
-$confirmBody = $window.FindName("ConfirmBody")
-$btnAllow = $window.FindName("BtnAllow")
-$btnDeny = $window.FindName("BtnDeny")
-$placeholderText = $window.FindName("PlaceholderText")
-$inputBox = $window.FindName("InputBox")
-$btnSend = $window.FindName("BtnSend")
-$footerHint = $window.FindName("FooterHint")
+$btnGuide = New-FlatBtn $script:S.mode_guide 246 11 58 26 $cCard $cMuted
+$btnBackground = New-FlatBtn $script:S.mode_background 308 11 82 26 $cCard $cMuted
+$btnDryRun = New-FlatBtn $script:S.mode_dry_run 394 11 60 26 $cCard $cMuted
+$btnDrive = New-FlatBtn $script:S.mode_drive 458 11 52 26 $cCard $cMuted
 
-# Apply UTF-8 i18n labels
-$brandLabel.Text = $script:S.brand
-$statusText.Text = $script:S.status_idle
-$btnGuide.Content = $script:S.mode_guide
-$btnBackground.Content = $script:S.mode_background
-$btnDryRun.Content = $script:S.mode_dry_run
-$btnDrive.Content = $script:S.mode_drive
-$btnClear.Content = $script:S.btn_clear
-$btnMic.Content = $script:S.btn_mic
-$btnStop.Content = $script:S.btn_stop
-$btnSend.Content = $script:S.btn_send
-$btnAllow.Content = $script:S.btn_allow
-$btnDeny.Content = $script:S.btn_deny
-$placeholderText.Text = $script:S.placeholder
-$footerHint.Text = $script:S.hint_footer
+$btnClear = New-FlatBtn $script:S.btn_clear 522 11 62 26 $cCard $cMuted
+$btnMic = New-FlatBtn $script:S.btn_mic 588 11 48 26 $cCard $cCyan
+$btnStop = New-FlatBtn $script:S.btn_stop 640 11 46 26 $cStopBg $cText
 
-# Position top-center of primary work area
-$wa = [System.Windows.SystemParameters]::WorkArea
-$window.Left = [Math]::Max($wa.Left + 16, $wa.Left + ($wa.Width - $window.Width) / 2)
-$window.Top = $wa.Top + 18
+# Drag top bar anywhere on the form background or brand/status labels
+$dragHandler = { $form.BeginDrag() }
+$form.Add_MouseDown($dragHandler)
+$lblBrand.Add_MouseDown($dragHandler)
+$lblStatus.Add_MouseDown($dragHandler)
+
+# Activity card (collapsible)
+$activityPanel = New-Object System.Windows.Forms.Panel
+$activityPanel.BackColor = $cCard
+$activityPanel.Visible = $false
+$activityPanel.Width = $innerW
+$activityPanel.Height = 64
+
+$lblSay = New-Object System.Windows.Forms.Label
+$lblSay.ForeColor = $cText
+$lblSay.BackColor = $cCard
+$lblSay.Font = $fUi
+$lblSay.Location = New-Object System.Drawing.Point(10, 7)
+$lblSay.Size = New-Object System.Drawing.Size(($innerW - 20), 22)
+
+$lblSteps = New-Object System.Windows.Forms.Label
+$lblSteps.ForeColor = $cMuted
+$lblSteps.BackColor = $cCard
+$lblSteps.Font = $fSmall
+$lblSteps.Location = New-Object System.Drawing.Point(10, 30)
+$lblSteps.Size = New-Object System.Drawing.Size(($innerW - 20), 30)
+$activityPanel.Controls.AddRange(@($lblSay, $lblSteps))
+
+# Inline Confirm / Consent card (collapsible)
+$confirmPanel = New-Object System.Windows.Forms.Panel
+$confirmPanel.BackColor = $cConfirmBg
+$confirmPanel.Visible = $false
+$confirmPanel.Width = $innerW
+$confirmPanel.Height = 66
+
+$lblConfirmTitle = New-Object System.Windows.Forms.Label
+$lblConfirmTitle.ForeColor = $cAmber
+$lblConfirmTitle.BackColor = $cConfirmBg
+$lblConfirmTitle.Font = $fUiBold
+$lblConfirmTitle.Location = New-Object System.Drawing.Point(10, 7)
+$lblConfirmTitle.Size = New-Object System.Drawing.Size(($innerW - 180), 18)
+
+$lblConfirmBody = New-Object System.Windows.Forms.Label
+$lblConfirmBody.ForeColor = $cAmberText
+$lblConfirmBody.BackColor = $cConfirmBg
+$lblConfirmBody.Font = $fSmall
+$lblConfirmBody.Location = New-Object System.Drawing.Point(10, 26)
+$lblConfirmBody.Size = New-Object System.Drawing.Size(($innerW - 180), 36)
+
+$btnDeny = New-FlatBtn $script:S.btn_deny ($innerW - 162) 19 72 28 (HexColor "#334155") $cText
+$btnAllow = New-FlatBtn $script:S.btn_allow ($innerW - 84) 19 74 28 $cAmber (HexColor "#111827")
+$confirmPanel.Controls.AddRange(@($lblConfirmTitle, $lblConfirmBody, $btnDeny, $btnAllow))
+
+# Composer input panel
+$composerPanel = New-Object System.Windows.Forms.Panel
+$composerPanel.BackColor = $cInput
+$composerPanel.Width = $innerW
+$composerPanel.Height = 36
+
+$inputBox = New-Object System.Windows.Forms.TextBox
+$inputBox.BackColor = $cInput
+$inputBox.ForeColor = $cText
+$inputBox.BorderStyle = 'None'
+$inputBox.Font = $fInput
+$inputBox.Location = New-Object System.Drawing.Point(10, 8)
+$inputBox.Size = New-Object System.Drawing.Size(($innerW - 92), 22)
+
+$btnSend = New-FlatBtn $script:S.btn_send ($innerW - 74) 4 68 28 $cSendBg $cSendFg
+$composerPanel.Controls.AddRange(@($inputBox, $btnSend))
+
+# Footer hint
+$lblFooter = New-Object System.Windows.Forms.Label
+$lblFooter.Text = $script:S.hint_footer
+$lblFooter.ForeColor = $cDim
+$lblFooter.BackColor = $cBg
+$lblFooter.Font = $fSmall
+$lblFooter.Size = New-Object System.Drawing.Size($innerW, 18)
+
+$form.Controls.AddRange(@(
+  $lblBrand, $lblStatus, $btnGuide, $btnBackground, $btnDryRun, $btnDrive,
+  $btnClear, $btnMic, $btnStop, $activityPanel, $confirmPanel, $composerPanel, $lblFooter
+))
+
+function Update-HudLayout {
+  $y = 48
+  if ($activityPanel.Visible) {
+    $activityPanel.Location = New-Object System.Drawing.Point($pad, $y)
+    $y += $activityPanel.Height + 8
+  }
+  if ($confirmPanel.Visible) {
+    $confirmPanel.Location = New-Object System.Drawing.Point($pad, $y)
+    $y += $confirmPanel.Height + 8
+  }
+  $composerPanel.Location = New-Object System.Drawing.Point($pad, $y)
+  $y += $composerPanel.Height + 6
+  $lblFooter.Location = New-Object System.Drawing.Point($pad, $y)
+  $y += 22
+  $form.Height = $y
+  $form.ApplyRoundedRegion(14)
+}
+Update-HudLayout
 
 $script:activeMode = $initialMode
 $script:pendingKind = ""
 $script:pendingRequestId = ""
 $script:recentSteps = New-Object 'System.Collections.Generic.List[string]'
-
-$brushConverter = New-Object System.Windows.Media.BrushConverter
-function Brush([string]$hex) { return $brushConverter.ConvertFromString($hex) }
 
 function Update-ModeButtons([string]$mode) {
   $script:activeMode = $mode
@@ -319,11 +377,11 @@ function Update-ModeButtons([string]$mode) {
   foreach ($k in $map.Keys) {
     $b = $map[$k]
     if ($k -eq $mode) {
-      $b.Background = Brush $(if ($k -eq "drive") { "#0284C7" } elseif ($k -eq "guide") { "#059669" } else { "#334155" })
-      $b.Foreground = Brush "#F8FAFC"
+      $b.BackColor = HexColor $(if ($k -eq "drive") { "#0284C7" } elseif ($k -eq "guide") { "#059669" } else { "#334155" })
+      $b.ForeColor = $cText
     } else {
-      $b.Background = Brush "#1E293B"
-      $b.Foreground = Brush "#94A3B8"
+      $b.BackColor = $cCard
+      $b.ForeColor = $cMuted
     }
   }
 }
@@ -336,16 +394,13 @@ function Submit-Composer {
   Emit-HudEvent @{ event = "submit"; text = $text }
 }
 
-$dragBar.Add_MouseLeftButtonDown({ try { $window.DragMove() } catch {} })
-$inputBox.Add_TextChanged({
-  $placeholderText.Visibility = if ([string]::IsNullOrEmpty($inputBox.Text)) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
-})
 $inputBox.Add_KeyDown({
   param($s, $e)
-  if ($e.Key -eq [System.Windows.Input.Key]::Return) {
-    $e.Handled = $true
+  if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Return) {
+    $e.SuppressKeyPress = $true
     Submit-Composer
-  } elseif ($e.Key -eq [System.Windows.Input.Key]::Escape) {
+  } elseif ($e.KeyCode -eq [System.Windows.Forms.Keys]::Escape) {
+    $e.SuppressKeyPress = $true
     $inputBox.Text = ""
   }
 })
@@ -357,9 +412,10 @@ $btnDrive.Add_Click({ Emit-HudEvent @{ event = "mode_change"; mode = "drive" } }
 $btnClear.Add_Click({ Emit-HudEvent @{ event = "clear_guide" } })
 $btnMic.Add_Click({ Emit-HudEvent @{ event = "voice_toggle" } })
 $btnStop.Add_Click({
-  $confirmCard.Visibility = [System.Windows.Visibility]::Collapsed
+  $confirmPanel.Visible = $false
   $script:pendingKind = ""
   $script:pendingRequestId = ""
+  Update-HudLayout
   Emit-HudEvent @{ event = "stop" }
 })
 $btnAllow.Add_Click({
@@ -368,9 +424,10 @@ $btnAllow.Add_Click({
   } elseif ($script:pendingKind -eq "consent") {
     Emit-HudEvent @{ event = "consent_reply"; requestId = $script:pendingRequestId; approved = $true }
   }
-  $confirmCard.Visibility = [System.Windows.Visibility]::Collapsed
+  $confirmPanel.Visible = $false
   $script:pendingKind = ""
   $script:pendingRequestId = ""
+  Update-HudLayout
 })
 $btnDeny.Add_Click({
   if ($script:pendingKind -eq "confirm") {
@@ -378,38 +435,23 @@ $btnDeny.Add_Click({
   } elseif ($script:pendingKind -eq "consent") {
     Emit-HudEvent @{ event = "consent_reply"; requestId = $script:pendingRequestId; approved = $false }
   }
-  $confirmCard.Visibility = [System.Windows.Visibility]::Collapsed
+  $confirmPanel.Visible = $false
   $script:pendingKind = ""
   $script:pendingRequestId = ""
+  Update-HudLayout
 })
 
-$script:hwnd = [IntPtr]::Zero
-$script:timer = New-Object System.Windows.Threading.DispatcherTimer
-$script:timer.Interval = [TimeSpan]::FromMilliseconds(30)
-$window.Add_SourceInitialized({
-  $interop = New-Object System.Windows.Interop.WindowInteropHelper($window)
-  $script:hwnd = $interop.Handle
-  try {
-    [void][NekoHudNative]::SetWindowDisplayAffinity($script:hwnd, [NekoHudNative]::WDA_EXCLUDEFROMCAPTURE)
-    $ex = [NekoHudNative]::GetWindowLong($script:hwnd, [NekoHudNative]::GWL_EXSTYLE)
-    [void][NekoHudNative]::SetWindowLong($script:hwnd, [NekoHudNative]::GWL_EXSTYLE, ($ex -bor [NekoHudNative]::WS_EX_TOOLWINDOW))
-    [void][NekoHudNative]::RegisterHotKey($script:hwnd, [NekoHudNative]::HOTKEY_SUMMON_ID, ([NekoHudNative]::MOD_CONTROL -bor [NekoHudNative]::MOD_ALT -bor [NekoHudNative]::MOD_NOREPEAT), [NekoHudNative]::VK_N)
-    [NekoHudNative]::AttachHotkeyHook($script:hwnd)
-  } catch {}
-  [NekoHudStdinPump]::Start()
-  $script:timer.Start()
-  Emit-HudEvent @{ event = "ready"; pid = $PID }
-})
-
+$script:timer = New-Object System.Windows.Forms.Timer
+$script:timer.Interval = 30
 $script:timer.Add_Tick({
   try {
     if ([NekoHudStdinPump]::Eof) {
       $script:timer.Stop()
-      $window.Close()
+      $form.Close()
       return
     }
-    if ([System.Threading.Interlocked]::Exchange([ref][NekoHudNative]::HotkeyTriggered, 0) -eq 1) {
-      [void]$window.Activate()
+    if ([System.Threading.Interlocked]::Exchange([ref][NekoLiveHudForm]::HotkeyTriggered, 0) -eq 1) {
+      $form.Activate()
       [void]$inputBox.Focus()
     }
     $raw = $null
@@ -433,7 +475,7 @@ $script:timer.Add_Tick({
             "failed" { $script:S.status_failed }
             default { $script:S.status_idle }
           }
-          $statusText.Text = if ($detail -and $detail.Length -le 48) { $detail } else { $label }
+          $lblStatus.Text = if ($detail -and $detail.Length -le 26) { $detail } else { $label }
           $dotHex = switch ($st) {
             "observing" { "#38BDF8" }
             "streaming" { "#38BDF8" }
@@ -445,55 +487,58 @@ $script:timer.Add_Tick({
             "failed" { "#F43F5E" }
             default { "#34D399" }
           }
-          $statusDot.Fill = Brush $dotHex
+          $script:dotColor = HexColor $dotHex
+          $form.Invalidate()
         }
-        "mode" {
-          Update-ModeButtons ([string]$msg.mode)
-        }
+        "mode" { Update-ModeButtons ([string]$msg.mode) }
         "say" {
-          $sayText.Text = [string]$msg.text
-          $activityCard.Visibility = [System.Windows.Visibility]::Visible
+          $lblSay.Text = [string]$msg.text
+          $activityPanel.Visible = $true
+          Update-HudLayout
         }
         "step" {
           $line = [string]$msg.text
           if ($line) {
             $script:recentSteps.Add($line)
-            while ($script:recentSteps.Count -gt 3) { $script:recentSteps.RemoveAt(0) }
-            $stepLog.Text = ($script:recentSteps.ToArray() -join "`n")
-            $activityCard.Visibility = [System.Windows.Visibility]::Visible
+            while ($script:recentSteps.Count -gt 2) { $script:recentSteps.RemoveAt(0) }
+            $lblSteps.Text = ($script:recentSteps.ToArray() -join "`n")
+            $activityPanel.Visible = $true
+            Update-HudLayout
           }
         }
         "partial_transcript" {
           $inputBox.Text = [string]$msg.text
-          $inputBox.CaretIndex = $inputBox.Text.Length
+          $inputBox.SelectionStart = $inputBox.Text.Length
         }
         "voice_state" {
           $active = [bool]$msg.active
-          $btnMic.Content = if ($active) { $script:S.btn_mic_on } else { $script:S.btn_mic }
-          $btnMic.Background = Brush $(if ($active) { "#0369A1" } else { "#1E293B" })
-          $btnMic.Foreground = Brush $(if ($active) { "#F0F9FF" } else { "#38BDF8" })
+          $btnMic.Text = if ($active) { $script:S.btn_mic_on } else { $script:S.btn_mic }
+          $btnMic.BackColor = HexColor $(if ($active) { "#0369A1" } else { "#1E293B" })
+          $btnMic.ForeColor = HexColor $(if ($active) { "#F0F9FF" } else { "#38BDF8" })
         }
         "confirm_request" {
           $script:pendingKind = "confirm"
           $script:pendingRequestId = [string]$msg.requestId
-          $confirmHeading.Text = $script:S.confirm_title
-          $confirmBody.Text = ([string]$msg.actionText + "`n" + [string]$msg.reason)
-          $confirmCard.Visibility = [System.Windows.Visibility]::Visible
+          $lblConfirmTitle.Text = $script:S.confirm_title
+          $lblConfirmBody.Text = ([string]$msg.actionText + " - " + [string]$msg.reason)
+          $confirmPanel.Visible = $true
+          Update-HudLayout
         }
         "consent_request" {
           $script:pendingKind = "consent"
           $script:pendingRequestId = [string]$msg.requestId
-          $confirmHeading.Text = $script:S.consent_title
-          $confirmBody.Text = [string]$msg.disclosure
-          $confirmCard.Visibility = [System.Windows.Visibility]::Visible
+          $lblConfirmTitle.Text = $script:S.consent_title
+          $lblConfirmBody.Text = [string]$msg.disclosure
+          $confirmPanel.Visible = $true
+          Update-HudLayout
         }
         "focus_composer" {
-          [void]$window.Activate()
+          $form.Activate()
           [void]$inputBox.Focus()
         }
         "exit" {
           $script:timer.Stop()
-          $window.Close()
+          $form.Close()
           return
         }
       }
@@ -501,16 +546,23 @@ $script:timer.Add_Tick({
   } catch {}
 })
 
+$form.Add_Shown({
+  try {
+    [void][NekoLiveHudForm]::SetWindowDisplayAffinity($form.Handle, [NekoLiveHudForm]::WDA_EXCLUDEFROMCAPTURE)
+    [void][NekoLiveHudForm]::RegisterHotKey($form.Handle, [NekoLiveHudForm]::HOTKEY_SUMMON_ID, ([NekoLiveHudForm]::MOD_CONTROL -bor [NekoLiveHudForm]::MOD_ALT -bor [NekoLiveHudForm]::MOD_NOREPEAT), [NekoLiveHudForm]::VK_N)
+    [NekoLiveHudForm]::SetPlaceholder($inputBox, $script:S.placeholder)
+  } catch {}
+  $form.ApplyRoundedRegion(14)
+  [NekoHudStdinPump]::Start()
+  $script:timer.Start()
+  Emit-HudEvent @{ event = "ready"; pid = $PID }
+})
+
 try {
-  [void]$window.ShowDialog()
-} catch {
-  [Console]::Error.WriteLine($_.Exception.ToString())
-  [Console]::Error.Flush()
-  throw
+  [System.Windows.Forms.Application]::Run($form)
 } finally {
   $script:timer.Stop()
-  if ($script:hwnd -ne [IntPtr]::Zero) {
-    try { [void][NekoHudNative]::UnregisterHotKey($script:hwnd, [NekoHudNative]::HOTKEY_SUMMON_ID) } catch {}
-  }
+  try { [void][NekoLiveHudForm]::UnregisterHotKey($form.Handle, [NekoLiveHudForm]::HOTKEY_SUMMON_ID) } catch {}
+  $fBrand.Dispose(); $fUi.Dispose(); $fUiBold.Dispose(); $fInput.Dispose(); $fSmall.Dispose()
   Emit-HudEvent @{ event = "closed" }
 }
