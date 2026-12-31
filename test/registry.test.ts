@@ -77,7 +77,7 @@ test("policy warns about a missing configured primitive outside auto mode", () =
 test("command registry covers every canonical public CLI dispatch", () => {
   const names = new Set(listCommands().map((command) => command.name));
   const dispatched = [
-    "chat", "resume", "run", "acp", "oracle", "bench",
+    "chat", "live", "resume", "run", "acp", "oracle", "bench",
     "config", "doctor", "dream", "profiles", "init-user", "init", "login", "logout", "update",
     "tools", "agents", "commands", "capabilities", "policy", "trust", "handoff", "context",
     "sessions", "skills", "procurement", "recipes", "mcp", "support", "browser", "meeting", "setup",

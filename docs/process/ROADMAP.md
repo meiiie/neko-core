@@ -1,6 +1,6 @@
 # Neko Core roadmap
 
-## Current status (2026-12-31) - v2.0.1 prepared; v2.0.0 published
+## Current status (2026-12-31) - v2.1.0 prepared; v2.0.1 published
 
 Neko Core is a production terminal agent with a stable public CLI, embeddable core, and ACP v1 server.
 The current 1.x platform includes:
@@ -25,8 +25,18 @@ The current 1.x platform includes:
 - resumable, disk-streamed release downloads plus compressed transfer artifacts, with final binary digest and
   embedded-version verification before atomic activation.
 
-**Branch:** `main`. **Current release:** [v2.0.0](https://github.com/meiiie/neko-core/releases/tag/v2.0.0); v2.0.1 is prepared, not yet published.
-Publication verified for prior baseline: latest points to v2.0.0, with all 17 release assets.
+**Branch:** `main`. **Current release:** [v2.0.1](https://github.com/meiiie/neko-core/releases/tag/v2.0.1); v2.1.0 is prepared, not yet published.
+Publication verified for prior baseline: latest points to v2.0.1, with all 17 release assets.
+
+The v2.1.0 release adds **Neko Live** (`neko live` and `/live`), a floating
+desktop companion built around two capture-excluded Windows 11 native surfaces
+(WPF Companion HUD + separate click-through WinForms Guide/Cursor overlay), a
+streaming line-by-line DSL with frame-bound `@N` UIA references and a
+single-mutation observation barrier, a deterministic 5-outcome `LiveSafetyGate`
+(`allow | ask | deny | observe | takeover`), architectural Double-Esc and
+Drive takeover cancellation, and optional recognition-only Vietnamese/English
+voice input via `BrowserVoiceSession` or Windows `Win+H` dictation. See
+[candidate record](RELEASE-2.1.0.md).
 
 The v2.0.1 patch hardens the Windows desktop GUI helpers (`resident-uia.ps1`,
 `uia.ps1`, `screenshot.ps1`, `overlay.ps1`) by fixing `Rect.Empty` (`Infinity`)

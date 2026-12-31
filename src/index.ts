@@ -99,3 +99,54 @@ export {
   extractVisualFrameDigest,
 } from "./core/visual-cycle.ts";
 export type { VisualCycleSignal, VisualLoopKind } from "./core/visual-cycle.ts";
+
+export {
+  LiveLineParser,
+  buildLiveSystemPrompt,
+  describeLiveCommand,
+  isDesktopMutatingLiveCommand,
+  isGuideLiveCommand,
+  isPhysicalLiveCommand,
+  parseLiveLine,
+} from "./core/live-dsl.ts";
+export type {
+  LiveCommand,
+  LiveMode,
+  LiveParseSummary,
+  LivePromptOptions,
+  LiveScrollDirection,
+  LiveTargetRef,
+  ParsedLiveLine,
+} from "./core/live-dsl.ts";
+
+export {
+  decideLiveAction,
+  liveApprovalFingerprint,
+} from "./core/live-safety.ts";
+export type {
+  LiveDecision,
+  LiveRiskCategory,
+  LiveSafetyContext,
+} from "./core/live-safety.ts";
+
+export {
+  LiveSessionEngine,
+  formatLiveObservationPrompt,
+} from "./core/live-session.ts";
+export type {
+  LiveSessionOptions,
+  LiveTurnOutcome,
+} from "./core/live-session.ts";
+
+export type {
+  LiveApprovalRequest,
+  LiveCapturePort,
+  LiveCompanionPort,
+  LiveElementRef,
+  LiveExecutionResult,
+  LiveExecutorPort,
+  LiveGuideAnnotation,
+  LiveObservation,
+  LiveRect,
+  LiveSessionState,
+} from "./core/live-ports.ts";

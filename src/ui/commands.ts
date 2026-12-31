@@ -75,7 +75,7 @@ export const HELP_TIPS = [
  * ephemeral /help overlay in the live REPL so the task trail is not permanently crowded. */
 export const HELP = [
   "Commands:",
-  "  /help /cost /usage /voice /model /provider /support /browser /meeting /tools /skill(s) /init /clear /compact /transcript /reset /exit",
+  "  /help /cost /usage /voice /live /model /provider /support /browser /meeting /tools /skill(s) /init /clear /compact /transcript /reset /exit",
   "  /goal <text> · /loop <n> <task> · /auto <goal> · /contract · /sessions · /resume · /handoff · /continue · /retry · /effort · /context",
   "  /mcp · /mcp-prompt · /recipe(s) · /memory · /remember · /ngu (backfill) · /nho · /paste · /rc · /relay · /coach · /login · /logout · /feedback",
   "Living memory is automatic. Say \"last time\", \"còn nhớ\", \"tiếp\" — no slash needed. /ngu is maintenance (backfill/on/off).",
@@ -93,6 +93,7 @@ export const SLASH: { name: string; desc: string }[] = [
   { name: "/cost", desc: "session token totals (not USD) vs the last model request" },
   { name: "/usage", desc: "subscription/session quota and token usage for the active account" },
   { name: "/voice", desc: "terminal GPT-Live, browser compatibility, ChatGPT, or dictation" },
+  { name: "/live", desc: "floating desktop companion (/live [guide|background|dry-run|drive|voice|stop|status])" },
   { name: "/model", desc: "switch model or provider (/model list · /model <id>)" },
   { name: "/provider", desc: "switch provider (account) then pick its model - picker or /provider <name>" },
   { name: "/support", desc: "manage optional model and Office components" },

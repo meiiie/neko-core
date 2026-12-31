@@ -6,6 +6,25 @@ All notable changes to Neko Core are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-31
+
+### Added
+
+- **Neko Live desktop companion (`neko live` and `/live`)** (`src/core/live-dsl.ts`, `src/core/live-ports.ts`, `src/core/live-safety.ts`, `src/core/live-session.ts`, `src/adapters/live-runtime.ts`, `src/adapters/windows-companion.ts`, `src/adapters/live-computer.ts`):
+  - Native Windows 11 floating WPF Companion HUD (`skills/computer-use/scripts/live-hud.ps1` + `live-hud.i18n.txt`) with translucent status pill, draggable top bar, 4-mode switcher (`Guide`, `Background`, `Dry-run`, `Drive`), live human-readable reply/activity card, inline confirmation/consent strip, instant Stop button, global `Ctrl+Alt+N` summon hotkey, and native Vietnamese/Windows `Win+H` composer input.
+  - Separate click-through WinForms Guide overlay canvas (`skills/computer-use/scripts/live-guide.ps1` + `live-guide.i18n.txt`) spanning `VirtualScreen` (multi-monitor and negative-origin safe), excluded from desktop capture via `WDA_EXCLUDEFROMCAPTURE`, rendering glowing numbered highlight boxes, directional arrows, active-window trust frames, Bezier flying agent cursor, global Double-Esc kill switch (excluding key auto-repeat across all modes), and Drive-only physical mouse takeover.
+  - Streaming line-by-line DSL (`LiveLineParser`) with frame-bound `@N` UIA references (`say`, `highlight`, `arrow`, `clear_guide`, `invoke`, `setvalue`, `toggle`, `click`, `type`, `press`, `scroll`, `wait`, `done`) and a single-mutation observation barrier that renders visual guidance immediately while invalidating stale speculative mutations after the first desktop state change.
+  - Deterministic 5-outcome `LiveSafetyGate` (`allow | ask | deny | observe | takeover`) enforcing mode ceilings, trusted `background` input policy isolation, human takeover on passwords/OTP/CAPTCHA/Windows Security surfaces, and single-use fingerprint-bound always-ask confirmation on logins, payments, outbound sends/submits, destructive actions, and window/tab closes (`Alt+F4`, `Ctrl+W`, `Ctrl+Q`, `Ctrl+F4`) regardless of `auto` or `--yolo`.
+  - Isolated `ResidentUiaHost` execution path that never retries ambiguous transport failures on desktop mutations (`outcomeUnknown: true` triggers fresh observation instead) and rejects privilege-bearing `live_*` keys in project-local `neko.json` (`src/adapters/project-trust.ts`).
+  - Recognition-only push-to-talk option (`lang`, `speakResponses: false`) on `BrowserVoiceSession` (`src/adapters/browser-voice.ts`) streaming Vietnamese/English partial transcripts directly into the Companion composer with immediate barge-in interruption, paired with clean terminal fallback on non-Windows platforms.
+- Exported pure core Live primitives (`LiveLineParser`, `parseLiveLine`, `describeLiveCommand`, `buildLiveSystemPrompt`, `decideLiveAction`, `liveApprovalFingerprint`, `LiveSessionEngine`, `formatLiveObservationPrompt`, and types) from `src/index.ts`.
+
+### Compatibility and limits
+
+- All 2.0.x and 1.x CLI, session, ACP v1, background input policy, and SDK contracts remain backwards-compatible; zero new npm dependencies were added.
+- Native floating HUD and click-through Guide overlay target Windows 11; macOS and Linux fall back cleanly to terminal interactive preview without crashing.
+- `drag`, `double`, unrestricted `open`, bundled local ASR models, and always-listening wake words remain explicitly deferred to future releases.
+
 ## [2.0.1] - 2026-12-31
 
 ### Fixed

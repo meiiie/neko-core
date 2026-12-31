@@ -87,6 +87,7 @@ export interface CommandSpec {
 export const COMMANDS: CommandSpec[] = [
   { name: "dream", group: "agent", summary: "Inspect/rollback automatic Dream; explicit task prepare/apply remain available.", example: "neko dream preview <task-session-id>" },
   { name: "chat", group: "agent", summary: "Interactive agentic session (REPL).", example: "neko chat" },
+  { name: "live", group: "agent", summary: "Floating desktop companion (Guide / Background / Dry-run / Drive + optional voice).", example: "neko live --mode guide" },
   { name: "resume", group: "agent", summary: "Resume the latest or an exact saved session.", example: "neko resume <session-id>" },
   { name: "run", group: "agent", summary: "One-shot: run a single instruction.", example: "neko run 'add a test for X'" },
   { name: "acp", group: "agent", summary: "Serve stable ACP v1 over stdio for editor clients.", example: "neko acp" },
@@ -195,6 +196,7 @@ export function collectCapabilities(config: NekoConfig, explicitYolo = false, sa
     },
     { name: "introspection", klass: "cli", status: "enabled", detail: "tools/agents/commands/capabilities/policy registries" },
     { name: "meeting_companion", klass: "tool", status: "enabled", detail: "explicit-consent local capture; optional local transcription; timestamped evidence" },
+    { name: "live_companion", klass: "cli", status: process.platform === "win32" ? "enabled" : "terminal-only", detail: "floating desktop companion with Guide/Background/Dry-run/Drive modes, deterministic safety gate, Double-Esc stop, and optional push-to-talk voice" },
   ];
 }
 

@@ -108,11 +108,16 @@ interface Args {
   files?: string[];
   followup?: string;
   dryRun: boolean;
+  /** `neko live`: mode, optional browser voice bridge, locale, and pre-consent flag. */
+  liveMode?: string;
+  voice: boolean;
+  lang?: string;
+  yes: boolean;
 }
 
 function parseArgs(argv: string[]): Args {
   const tokens: string[] = [];
-  const args: Args = { positionals: [], force: false, yolo: false, resume: false, loop: false, once: false, version: false, help: false, doctor: false, device: false, diarize: false, dryRun: false };
+  const args: Args = { positionals: [], force: false, yolo: false, resume: false, loop: false, once: false, version: false, help: false, doctor: false, device: false, diarize: false, dryRun: false, voice: false, yes: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--profile") args.profile = argv[++i];
@@ -141,6 +146,10 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--file" || a === "-f") { const p = argv[++i]; if (p) (args.files ??= []).push(p); }
     else if (a === "--followup") args.followup = argv[++i];
     else if (a === "--dry-run") args.dryRun = true;
+    else if (a === "--mode") args.liveMode = argv[++i];
+    else if (a === "--voice") args.voice = true;
+    else if (a === "--lang") args.lang = argv[++i];
+    else if (a === "--yes" || a === "-y") args.yes = true;
     else if (a === "--resume") {
       args.resume = true;
       const next = argv[i + 1];
@@ -296,6 +305,7 @@ Commands:
                 'setup terminal' writes a Shift+Enter newline keybinding into Windows Terminal;
                 'setup ocr' installs the Vietnamese OCR pack so 'computer ocr' reads accented text
   chat          interactive session (default - same as bare 'neko' / 'neko core')
+  live          floating desktop companion (Guide/Background/Dry-run/Drive + optional voice)
   run <task>    one-shot: run a single instruction
   dream         preview, prepare, review, apply or roll back task-scoped memory
   task-session  create, switch, inspect, or explicitly import v1 task labels in this root
@@ -332,7 +342,11 @@ Options:
   --prompt, -p <q>   (oracle) the question to ask
   --file, -f <glob>  (oracle) attach files by glob, repeatable; '!glob' excludes
   --followup <id>    (oracle) continue an earlier consultation
-  --dry-run          (oracle) print exactly what would be sent, and send nothing
+  --dry-run          (oracle|live) preview actions without sending or executing
+  --mode <m>         (live) guide (default) | background | dry-run | drive (drive needs foreground policy)
+  --voice            (live) start optional Vietnamese/English browser speech recognition bridge
+  --lang <locale>    (live) speech recognition locale: vi-VN (default) or en-US
+  --yes, -y          (live) pre-confirm initial screen-observation disclosure (always-ask safety gates stay active)
   --doctor           alias of 'neko doctor' (setup diagnostics)
   --device           device-code flow with 'neko login openai chatgpt' (headless/SSH)
   --version          print version`;
@@ -1720,6 +1734,63 @@ async function cmdBench(args: Args): Promise<number> {
   return report.comparisonValid ? 0 : 1;
 }
 
+async function cmdLive(args: Args): Promise<number> {
+  const { NekoLiveRuntime } = await import("../src/adapters/live-runtime.ts");
+  const cfg = load(args);
+  const rawMode = args.dryRun ? "dry-run" : (args.liveMode ?? "guide").trim().toLowerCase();
+  if (rawMode !== "guide" && rawMode !== "background" && rawMode !== "dry-run" && rawMode !== "drive") {
+    console.error("neko: error: --mode must be guide, background, dry-run, or drive");
+    return 2;
+  }
+  const voiceLang = args.lang?.trim().toLowerCase().startsWith("en") ? "en-US" : "vi-VN";
+  const initialTask = (args.taskIds?.join(" ") || args.positionals.join(" ")).trim();
+  const runtime = new NekoLiveRuntime(cfg, {
+    mode: rawMode,
+    voice: args.voice,
+    voiceLang,
+    preConsented: args.yes,
+    onLog: (line) => console.log(line),
+  });
+  const onSignal = () => { void runtime.stop(); };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  try {
+    await runtime.start();
+    if (process.platform === "win32") {
+      console.log(`Neko Live (${runtime.currentMode()}) running. Press Ctrl+Alt+N to summon composer, Double-Esc to stop, or Ctrl+C here to exit.`);
+    } else {
+      console.log(`Neko Live (${runtime.currentMode()}) running in terminal fallback on ${process.platform}.`);
+    }
+    if (initialTask) {
+      const outcome = await runtime.submit(initialTask);
+      console.log(`[live] ${outcome.status}: ${outcome.summary}`);
+      if (process.platform !== "win32") return outcome.status === "failed" ? 1 : 0;
+    }
+    if (process.platform === "win32") {
+      await runtime.waitUntilClosed();
+      return 0;
+    }
+    if (!initialTask && process.stdin.isTTY) {
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        for (;;) {
+          const line = (await rl.question("live> ")).trim();
+          if (!line || line === "/exit" || line === "quit") break;
+          const outcome = await runtime.submit(line);
+          console.log(`[live] ${outcome.status}: ${outcome.summary}`);
+        }
+      } finally {
+        rl.close();
+      }
+    }
+    return 0;
+  } finally {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+    await runtime.stop();
+  }
+}
+
 async function main(): Promise<number> {
   // The public source bootstrap starts Bun in Neko's trusted package directory so an untrusted
   // project cannot execute cwd .env/bunfig/preload code before this module loads. Static imports are
@@ -1863,6 +1934,7 @@ async function main(): Promise<number> {
         return 0;
       }
       case "run": return await cmdRun(args);
+      case "live": return await cmdLive(args);
       case "task-session": return await cmdTaskSession(args);
       case "dream": {
         const { dreamCommand } = await import("../src/adapters/dream-cli.ts");
