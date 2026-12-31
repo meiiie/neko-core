@@ -68,6 +68,7 @@ import { discoverOfficeCli, installOfficeSupportPack, type OfficeSupportPackInfo
 import { ChatGptVoiceSession, CODEX_VOICE_MIN_VERSION, type ChatGptVoiceControl, type ChatGptVoiceOptions, type VoiceSnapshot } from "../adapters/chatgpt-voice.ts";
 import { discoverNativeVoiceAudio } from "../adapters/native-voice-audio.ts";
 import { BrowserVoiceSession, type BrowserVoiceOptions } from "../adapters/browser-voice.ts";
+import { NekoLiveRuntime } from "../adapters/live-runtime.ts";
 import { authChoices, providerChoices } from "../adapters/provider-choice.ts";
 import { type RemoteAction, type RemoteHandlers, startRemoteControl, type RemoteControl, type RemoteUiState } from "../adapters/remote-control.ts";
 import { loadOrCreatePairing, loadOrCreateSessionPairing, relaySessionCode, revokeRemoteRelay, startRemoteRelay, type RemoteRelay } from "../adapters/remote-relay.ts";
@@ -239,6 +240,7 @@ export function ChatApp({ contextMemory, profile, yolo, resume, resumedSession, 
   const remoteActRef = useRef<((line: string) => void) | null>(null); // streams tool-activity lines (the phone's process ticker)
   const remoteLineRef = useRef<((kind: LineKind, text: string) => void) | null>(null); // collects info/error lines for a remote turn
   const voiceRef = useRef<ChatGptVoiceControl | null>(null);
+  const liveRef = useRef<NekoLiveRuntime | null>(null);
   const voiceStoppingRef = useRef(false);
   const voiceErrorShownRef = useRef(false);
   const voiceTurnRef = useRef(false);
@@ -1081,7 +1083,7 @@ export function ChatApp({ contextMemory, profile, yolo, resume, resumedSession, 
         if (busyRef.current || compactingRef.current || (drainingQueuedRef.current && !queuedTaskDispatchRef.current)
           || queueRef.current.length || queuePausedForPickerRef.current || overlayOpenRef.current
           || controllerRef.current || gatePending.current || remoteApprovalRef.current
-          || inflightRef.current.length || registry.bashRunning() || voiceRef.current
+          || inflightRef.current.length || registry.bashRunning() || voiceRef.current || liveRef.current
           || feedbackRequestRef.current) {
           throw new Error("Finish the active turn, approval, voice, picker, and queued input before switching tasks");
         }
@@ -1508,6 +1510,9 @@ export function ChatApp({ contextMemory, profile, yolo, resume, resumedSession, 
     const voice = voiceRef.current;
     voiceRef.current = null;
     if (voice) void voice.stop("Neko exited");
+    const live = liveRef.current;
+    liveRef.current = null;
+    if (live) void live.stop();
   }, []);
 
   useEffect(() => {
@@ -2640,6 +2645,62 @@ export function ChatApp({ contextMemory, profile, yolo, resume, resumedSession, 
         return addLine("info", `voice: ${snap.state}${snap.protocol ? ` ${snap.protocol.toUpperCase()}` : ""} - ${Math.floor(seconds / 60)}m ${seconds % 60}s\nremaining voice quota is not exposed; API billing fallback is disabled`);
       }
       return addLine("info", "usage: /voice [start|stop|mute|unmute|status]");
+    }
+    if (text === "/live" || text.startsWith("/live ")) {
+      const arg = text.slice("/live".length).trim().toLowerCase();
+      if (arg === "stop" || arg === "off") {
+        const live = liveRef.current;
+        liveRef.current = null;
+        if (!live) return addLine("info", "Neko Live is not running - use /live [guide|background|dry-run|drive]");
+        await live.stop();
+        return addLine("info", "Neko Live stopped.");
+      }
+      if (arg === "status") {
+        const live = liveRef.current;
+        if (!live) return addLine("info", "live: stopped - use /live [guide|background|dry-run|drive]");
+        return addLine("info", `live: running (mode=${live.currentMode()}, policy=${cfg.computerUseInputPolicy}, voice=${live.isVoiceActive() ? "on" : "off"})`);
+      }
+      if (arg === "voice") {
+        const live = liveRef.current;
+        if (!live) return addLine("info", "start Neko Live first with /live, then toggle /live voice");
+        await live.toggleVoice();
+        return addLine("info", `live voice -> ${live.isVoiceActive() ? "on" : "off"}`);
+      }
+      const nextMode = arg || "guide";
+      if (nextMode !== "guide" && nextMode !== "background" && nextMode !== "dry-run" && nextMode !== "drive") {
+        return addLine("info", "usage: /live [guide|background|dry-run|drive|voice|stop|status]");
+      }
+      if (liveRef.current) {
+        const switched = liveRef.current.setMode(nextMode);
+        return addLine("info", switched.message);
+      }
+      if (voiceRef.current) {
+        return addLine("info", "Voice is active. Run /voice stop before starting /live.");
+      }
+      const runtime = new NekoLiveRuntime(cfg, {
+        mode: nextMode,
+        onLog: (line) => addLine("info", line),
+        onClosed: () => {
+          if (liveRef.current === runtime) {
+            liveRef.current = null;
+            addLine("info", "Neko Live companion closed.");
+          }
+        },
+      });
+      liveRef.current = runtime;
+      try {
+        await runtime.start();
+        addLine(
+          "info",
+          `Neko Live started (${runtime.currentMode()}, policy=${cfg.computerUseInputPolicy}). ` +
+          "Use the floating Companion HUD, press Ctrl+Alt+N to focus composer, Double-Esc to stop, or /live stop.",
+        );
+      } catch (error) {
+        if (liveRef.current === runtime) liveRef.current = null;
+        await runtime.stop();
+        addLine("error", `Neko Live failed to start: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return;
     }
     if (text === "/login") {
       if (taskSessionRef.current) return addLine("info", "Login changes are unavailable in a scoped task session; exit and resume it with a matching profile.");

@@ -1,0 +1,557 @@
+import { afterEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { BrowserVoiceSession } from "../src/adapters/browser-voice.ts";
+import { loadConfig } from "../src/adapters/config.ts";
+import { parseScreenshotMeta, parseUiaListOutput } from "../src/adapters/live-computer.ts";
+import { trustProject } from "../src/adapters/project-trust.ts";
+import { WindowsLiveCompanion } from "../src/adapters/windows-companion.ts";
+import {
+  buildLiveSystemPrompt,
+  describeLiveCommand,
+  LiveLineParser,
+  parseLiveLine,
+  type LiveCommand,
+} from "../src/core/live-dsl.ts";
+import type {
+  LiveApprovalRequest,
+  LiveCapturePort,
+  LiveCompanionPort,
+  LiveElementRef,
+  LiveExecutionResult,
+  LiveExecutorPort,
+  LiveGuideAnnotation,
+  LiveObservation,
+  LiveSessionState,
+} from "../src/core/live-ports.ts";
+import { decideLiveAction, liveApprovalFingerprint, type LiveSafetyContext } from "../src/core/live-safety.ts";
+import { LiveSessionEngine } from "../src/core/live-session.ts";
+import type { Provider } from "../src/core/ports.ts";
+import { resolveWindowsSystemExecutable } from "../src/shared/windows-system.ts";
+
+const scriptsDir = join(import.meta.dir, "..", "skills", "computer-use", "scripts");
+const WINDOWS_POWERSHELL = process.platform === "win32"
+  ? resolveWindowsSystemExecutable("WindowsPowerShell\\v1.0\\powershell.exe")
+  : null;
+
+let activeVoice: BrowserVoiceSession | null = null;
+afterEach(async () => {
+  await activeVoice?.stop("test cleanup");
+  activeVoice = null;
+});
+
+function sampleElements(): LiveElementRef[] {
+  return [
+    {
+      id: 1,
+      type: "Button",
+      name: "Export Report",
+      verb: "invoke",
+      rect: { x: 400, y: 120, width: 120, height: 32 },
+      enabled: true,
+      windowTitle: "Report App",
+    },
+    {
+      id: 2,
+      type: "Edit",
+      name: "Document Title",
+      verb: "setvalue",
+      rect: { x: 200, y: 180, width: 240, height: 32 },
+      enabled: true,
+      windowTitle: "Report App",
+    },
+    {
+      id: 3,
+      type: "Button",
+      name: "Thanh toán ngay",
+      verb: "invoke",
+      rect: { x: 500, y: 600, width: 140, height: 36 },
+      enabled: true,
+      windowTitle: "Checkout",
+    },
+    {
+      id: 4,
+      type: "Edit",
+      name: "Mật khẩu",
+      verb: "setvalue",
+      rect: { x: 300, y: 300, width: 220, height: 32 },
+      enabled: true,
+      isPassword: true,
+      windowTitle: "Sign In",
+    },
+    {
+      id: 5,
+      type: "Custom",
+      name: "Canvas Node",
+      verb: "needs_interaction",
+      rect: { x: 600, y: 400, width: 80, height: 32 },
+      enabled: true,
+      windowTitle: "Report App",
+    },
+  ];
+}
+
+function makeObservation(frameId: number, extra: Partial<LiveObservation> = {}): LiveObservation {
+  return {
+    frameId,
+    capturedAt: 1_000 + frameId * 100,
+    windowTitle: "Report App",
+    screenWidth: 1920,
+    screenHeight: 1080,
+    originX: 0,
+    originY: 0,
+    elements: sampleElements(),
+    frameChanged: true,
+    ...extra,
+  };
+}
+
+function makeSpyCompanion(options: { consent?: boolean; approve?: boolean } = {}) {
+  const states: LiveSessionState[] = [];
+  const says: string[] = [];
+  const steps: Array<{ text: string; status: string }> = [];
+  const guides: LiveGuideAnnotation[] = [];
+  const approvals: LiveApprovalRequest[] = [];
+  const cursors: Array<{ x: number; y: number; label: string }> = [];
+  let cleared = 0;
+
+  const companion: LiveCompanionPort = {
+    setState(state) { states.push(state); },
+    setMode() {},
+    showSay(text) { says.push(text); },
+    showStep(text, status) { steps.push({ text, status }); },
+    showGuide(annotation) { guides.push(annotation); },
+    clearGuide() { cleared++; },
+    setActiveWindow() {},
+    moveAgentCursor(x, y, label) { cursors.push({ x, y, label }); },
+    async requestApproval(request) {
+      approvals.push(request);
+      return options.approve ?? false;
+    },
+    async requestConsent() {
+      return options.consent ?? true;
+    },
+  };
+  return { companion, states, says, steps, guides, approvals, cursors, getCleared: () => cleared };
+}
+
+test("LiveLineParser incrementally parses split chunks, CRLF, @refs, escapes, and rejects unsafe or deferred verbs", () => {
+  const parser = new LiveLineParser();
+  expect(parser.push('say "Đang tìm nút ')).toEqual([]);
+  const first = parser.push('xuất báo cáo"\r\nhighlight @1 "Bấm đây"\n');
+  expect(first.length).toBe(2);
+  expect(first[0]).toMatchObject({ kind: "command", command: { op: "say", text: "Đang tìm nút xuất báo cáo" } });
+  expect(first[1]).toMatchObject({ kind: "command", command: { op: "highlight_ref", refId: 1, label: "Bấm đây" } });
+
+  const second = parser.push('setvalue @2 "Báo cáo \\"Q4\\""\nclick 320 194 "Export"\npress ctrl+s\nscroll down 2\nwait 250\n');
+  expect(second.map((item) => item.kind === "command" ? item.command.op : "invalid")).toEqual([
+    "setvalue",
+    "click",
+    "press",
+    "scroll",
+    "wait",
+  ]);
+  expect(second[0].kind === "command" && second[0].command.op === "setvalue" ? second[0].command.value : "").toBe('Báo cáo "Q4"');
+  expect(second[2].kind === "command" && second[2].command.op === "press" ? second[2].command.keys : "").toBe("CTRL+S");
+
+  const tail = parser.push('done "Hoàn tất"');
+  expect(tail).toEqual([]);
+  const finished = parser.finish();
+  expect(finished.emitted.length).toBe(1);
+  expect(finished.emitted[0]).toMatchObject({ kind: "command", command: { op: "done", summary: "Hoàn tất" } });
+
+  // Strict rejection of deferred verbs, unterminated quotes, null bytes, and out-of-range args.
+  expect(parseLiveLine("drag 10 10 20 20").kind).toBe("invalid");
+  expect(parseLiveLine('open "calc.exe"').kind).toBe("invalid");
+  expect(parseLiveLine('say "unterminated').kind).toBe("invalid");
+  expect(parseLiveLine("say \0bad").kind).toBe("invalid");
+  expect(parseLiveLine("wait 99999").kind).toBe("invalid");
+  expect(parseLiveLine("scroll diagonal 2").kind).toBe("invalid");
+  expect(parseLiveLine("click 999999 10").kind).toBe("invalid");
+  expect(parseLiveLine("invoke @1 extra").kind).toBe("invalid");
+  expect(describeLiveCommand({ op: "highlight_ref", refId: 1, label: "Xuất" })).toBe('highlight @1 "Xuất"');
+});
+
+test("buildLiveSystemPrompt enforces mode-specific constraints and untrusted screen data warning", () => {
+  const guidePrompt = buildLiveSystemPrompt({
+    mode: "guide",
+    osName: "Windows 11",
+    screenWidth: 1920,
+    screenHeight: 1080,
+    hasVision: false,
+  });
+  expect(guidePrompt).toContain("MODE: GUIDE");
+  expect(guidePrompt).toContain("UNTRUSTED DATA");
+  expect(guidePrompt).toContain("Vision is disabled");
+  expect(guidePrompt).toContain("SINGLE-MUTATION BARRIER");
+});
+
+test("decideLiveAction enforces mode ceilings, trusted background policy, staleness, takeover, and always-ask rules", () => {
+  const elements = sampleElements();
+  const baseCtx: LiveSafetyContext = {
+    mode: "background",
+    inputPolicy: "background",
+    frameId: 5,
+    currentFrameId: 5,
+    generation: 2,
+    currentGeneration: 2,
+    windowTitle: "Report App",
+  };
+
+  // Dry-run denies execution (preview only).
+  expect(decideLiveAction({ op: "invoke", target: { kind: "ref", id: 1 } }, { ...baseCtx, mode: "dry-run", resolvedElement: elements[0] }).kind).toBe("deny");
+
+  // Guide allows highlights/arrows and forbids every desktop mutation.
+  expect(decideLiveAction({ op: "highlight_ref", refId: 1, label: "Here" }, { ...baseCtx, mode: "guide", resolvedElement: elements[0] }).kind).toBe("allow");
+  expect(decideLiveAction({ op: "invoke", target: { kind: "ref", id: 1 } }, { ...baseCtx, mode: "guide", resolvedElement: elements[0] }).kind).toBe("deny");
+
+  // Background allows semantic UIA invoke/setvalue and refuses physical click/press + needs_interaction controls.
+  expect(decideLiveAction({ op: "invoke", target: { kind: "ref", id: 1 } }, { ...baseCtx, resolvedElement: elements[0] }).kind).toBe("allow");
+  expect(decideLiveAction({ op: "click", x: 100, y: 100 }, baseCtx).kind).toBe("deny");
+  expect(decideLiveAction({ op: "invoke", target: { kind: "ref", id: 5 } }, { ...baseCtx, resolvedElement: elements[4] }).kind).toBe("deny");
+
+  // Drive mode STILL refuses physical input when trusted inputPolicy is background!
+  const driveBg = decideLiveAction({ op: "click", x: 100, y: 100 }, { ...baseCtx, mode: "drive", inputPolicy: "background" });
+  expect(driveBg.kind).toBe("deny");
+  expect(driveBg.kind === "deny" ? driveBg.reason : "").toContain("needs_interaction");
+
+  // Drive + foreground allows benign click, but STILL asks on close chords and destructive chords!
+  const driveFg: LiveSafetyContext = { ...baseCtx, mode: "drive", inputPolicy: "foreground" };
+  expect(decideLiveAction({ op: "click", x: 100, y: 100, label: "Toolbar" }, driveFg).kind).toBe("allow");
+  for (const chord of ["ALT+F4", "CTRL+W", "CTRL+Q", "CTRL+F4", "SHIFT+DELETE"]) {
+    const decision = decideLiveAction({ op: "press", keys: chord }, driveFg);
+    expect(decision.kind, chord).toBe("ask");
+  }
+
+  // Always-ask on payment, delete, outbound send, and authentication even in background mode.
+  const payCmd: LiveCommand = { op: "invoke", target: { kind: "ref", id: 3 } };
+  const payDecision = decideLiveAction(payCmd, { ...baseCtx, windowTitle: "Checkout", resolvedElement: elements[2] });
+  expect(payDecision.kind).toBe("ask");
+  expect(payDecision.kind === "ask" ? payDecision.category : "").toBe("payment");
+
+  // Single-use approval fingerprint unlocks ONLY the exact command + frame + generation.
+  const fp = liveApprovalFingerprint(payCmd, 5, 2, "Checkout", elements[2]);
+  expect(decideLiveAction(payCmd, { ...baseCtx, windowTitle: "Checkout", resolvedElement: elements[2], approvedFingerprint: fp }).kind).toBe("allow");
+  expect(decideLiveAction(payCmd, { ...baseCtx, frameId: 6, currentFrameId: 6, windowTitle: "Checkout", resolvedElement: elements[2], approvedFingerprint: fp }).kind).toBe("ask");
+
+  // Stale frame or revoked generation returns `observe`.
+  expect(decideLiveAction({ op: "invoke", target: { kind: "ref", id: 1 } }, { ...baseCtx, frameId: 4, resolvedElement: elements[0] }).kind).toBe("observe");
+  expect(decideLiveAction({ op: "invoke", target: { kind: "ref", id: 1 } }, { ...baseCtx, generation: 1, resolvedElement: elements[0] }).kind).toBe("observe");
+
+  // Password / OTP / CAPTCHA fields ALWAYS force human takeover (never auto or ask).
+  const pwDecision = decideLiveAction(
+    { op: "setvalue", target: { kind: "ref", id: 4 }, value: "secret" },
+    { ...baseCtx, windowTitle: "Sign In", resolvedElement: elements[3] },
+  );
+  expect(pwDecision.kind).toBe("takeover");
+});
+
+test("LiveSessionEngine enforces consent, single-mutation observation barrier, and post-mutation verification", async () => {
+  // 1. Declined consent prevents capture and execution.
+  let observedCount = 0;
+  const deniedSpy = makeSpyCompanion({ consent: false });
+  const deniedEngine = new LiveSessionEngine({
+    provider: { async complete() { throw new Error("provider must not run without consent"); } },
+    capture: { async observe() { observedCount++; return makeObservation(1); } },
+    executor: { async execute() { throw new Error("executor must not run without consent"); } },
+    companion: deniedSpy.companion,
+    mode: "background",
+    inputPolicy: "background",
+    osName: "Windows 11",
+    providerLabel: "test/model",
+  });
+  const deniedOutcome = await deniedEngine.runIntent("Xuất báo cáo giúp mình");
+  expect(deniedOutcome.status).toBe("denied");
+  expect(observedCount).toBe(0);
+
+  // 2. Single-mutation barrier: streams say + highlight + TWO mutations + premature done in turn 1.
+  //    Only the FIRST mutation executes in turn 1; second mutation and premature done are discarded/deferred
+  //    until fresh frame 2 is observed!
+  let frame = 0;
+  const executedOps: string[] = [];
+  let providerCalls = 0;
+  const spy = makeSpyCompanion({ consent: true });
+  const provider: Provider = {
+    async complete(_messages, _tools, onDelta) {
+      providerCalls++;
+      if (providerCalls === 1) {
+        const chunks = [
+          'say "Đang bấm nút xuất báo cáo."\n',
+          'highlight @1 "Nút xuất"\n',
+          'invoke @1\n',
+          'setvalue @2 "SHOULD_BE_DISCARDED"\n',
+          'done "PREMATURE_DONE_MUST_BE_DEFERRED"\n',
+        ];
+        for (const c of chunks) onDelta?.(c, "content");
+        return { content: chunks.join(""), tool_calls: [] };
+      }
+      const verifyLine = 'done "Đã xuất báo cáo thành công."\n';
+      onDelta?.(verifyLine, "content");
+      return { content: verifyLine, tool_calls: [] };
+    },
+  };
+  const capture: LiveCapturePort = {
+    async observe() { return makeObservation(++frame); },
+  };
+  const executor: LiveExecutorPort = {
+    async execute(command): Promise<LiveExecutionResult> {
+      executedOps.push(describeLiveCommand(command));
+      return { ok: true, mutated: true, detail: `ran ${command.op}` };
+    },
+  };
+
+  const engine = new LiveSessionEngine({
+    provider,
+    capture,
+    executor,
+    companion: spy.companion,
+    mode: "background",
+    inputPolicy: "background",
+    osName: "Windows 11",
+    providerLabel: "test/model",
+  });
+  const outcome = await engine.runIntent("Xuất báo cáo giúp mình");
+  expect(outcome.status).toBe("completed");
+  expect(outcome.turns).toBe(2);
+  expect(outcome.mutationsExecuted).toBe(1);
+  expect(outcome.summary).toBe("Đã xuất báo cáo thành công.");
+  expect(executedOps).toEqual(["invoke @1"]);
+  expect(spy.guides.length).toBe(1);
+  expect(spy.guides[0]).toMatchObject({ kind: "highlight", x: 400, y: 120, label: "Nút xuất" });
+});
+
+test("LiveSessionEngine interrupts synchronously on Stop/Double-Esc with zero post-cancel mutations", async () => {
+  const spy = makeSpyCompanion({ consent: true });
+  let executedAfterCancel = 0;
+  let engine!: LiveSessionEngine;
+  const provider: Provider = {
+    async complete(_messages, _tools, onDelta) {
+      onDelta?.('say "Bắt đầu..."\n', "content");
+      // Simulate user pressing Double-Esc right before the mutation line arrives.
+      engine.interrupt("double_esc");
+      onDelta?.('invoke @1\n', "content");
+      return { content: 'say "Bắt đầu..."\ninvoke @1\n', tool_calls: [] };
+    },
+  };
+  engine = new LiveSessionEngine({
+    provider,
+    capture: { async observe() { return makeObservation(1); } },
+    executor: {
+      async execute() {
+        executedAfterCancel++;
+        return { ok: true, mutated: true, detail: "unexpected" };
+      },
+    },
+    companion: spy.companion,
+    mode: "background",
+    inputPolicy: "background",
+    osName: "Windows 11",
+    providerLabel: "test/model",
+  });
+  const outcome = await engine.runIntent("Bấm xuất báo cáo");
+  expect(outcome.status).toBe("stopped");
+  expect(executedAfterCancel).toBe(0);
+});
+
+test("LiveSessionEngine requires explicit approval on payment action and stops cleanly if declined", async () => {
+  const spy = makeSpyCompanion({ consent: true, approve: false });
+  let executed = 0;
+  const engine = new LiveSessionEngine({
+    provider: {
+      async complete() {
+        return { content: 'invoke @3\n', tool_calls: [] };
+      },
+    },
+    capture: { async observe() { return makeObservation(1, { windowTitle: "Checkout" }); } },
+    executor: {
+      async execute() {
+        executed++;
+        return { ok: true, mutated: true, detail: "unexpected" };
+      },
+    },
+    companion: spy.companion,
+    mode: "background",
+    inputPolicy: "background",
+    osName: "Windows 11",
+    providerLabel: "test/model",
+  });
+  const outcome = await engine.runIntent("Hoàn tất đơn hàng");
+  expect(outcome.status).toBe("denied");
+  expect(spy.approvals.length).toBe(1);
+  expect(executed).toBe(0);
+});
+
+test("LiveSessionEngine handles Guide visual coaching and Dry-run preview with zero desktop mutations", async () => {
+  for (const mode of ["guide", "dry-run"] as const) {
+    const spy = makeSpyCompanion({ consent: true });
+    let executed = 0;
+    const engine = new LiveSessionEngine({
+      provider: {
+        async complete() {
+          return {
+            content: mode === "guide"
+              ? 'highlight @1 "Nút xuất báo cáo"\nsay "Nút xuất nằm ở góc trên bên phải."\ndone "Đã chỉ vị trí nút xuất."\n'
+              : 'invoke @1\nsetvalue @2 "Q4"\ndone "Đã xem trước 2 bước."\n',
+            tool_calls: [],
+          };
+        },
+      },
+      capture: { async observe() { return makeObservation(1); } },
+      executor: {
+        async execute() {
+          executed++;
+          return { ok: true, mutated: true, detail: "unexpected" };
+        },
+      },
+      companion: spy.companion,
+      mode,
+      inputPolicy: "background",
+      osName: "Windows 11",
+      providerLabel: "test/model",
+    });
+    const outcome = await engine.runIntent("Chỉ nút xuất báo cáo");
+    expect(outcome.status).toBe("completed");
+    expect(outcome.mutationsExecuted).toBe(0);
+    expect(executed).toBe(0);
+    if (mode === "guide") expect(spy.guides.length).toBe(1);
+    else expect(spy.steps.some((s) => s.status === "preview")).toBe(true);
+  }
+});
+
+test("parseUiaListOutput and parseScreenshotMeta parse resident-uia output accurately", () => {
+  const parsed = parseUiaListOutput([
+    "WINDOW: Untitled - Notepad",
+    "[Button] 'Save' (invoke) -> 420,110",
+    "[Edit] 'Text editor' (setvalue) -> 640,420",
+    "[Custom] 'Canvas' (needs_interaction) -> 800,500",
+    "(3 elements; act by name)",
+  ].join("\n"));
+  expect(parsed.windowTitle).toBe("Untitled - Notepad");
+  expect(parsed.elements.length).toBe(3);
+  expect(parsed.elements[0]).toMatchObject({ id: 1, type: "Button", name: "Save", verb: "invoke" });
+  expect(parsed.elements[2]).toMatchObject({ id: 3, verb: "needs_interaction" });
+
+  const meta = parseScreenshotMeta("saved C:\\t.gif  view=768x432  screen=1920x1080  origin=-1920,0  scale=0.4  capture=gdi  delta=unchanged");
+  expect(meta).toEqual({
+    viewWidth: 768,
+    viewHeight: 432,
+    screenWidth: 1920,
+    screenHeight: 1080,
+    originX: -1920,
+    originY: 0,
+    frameChanged: false,
+  });
+});
+
+test("project config cannot grant privileged live_mode, live_drive, or live_auto_consent keys", () => {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), "neko-live-trust-")));
+  const root = join(base, "project");
+  const home = join(base, "home");
+  mkdirSync(root);
+  mkdirSync(join(home, ".neko-core"), { recursive: true });
+  try {
+    for (const bad of [{ live_mode: "drive" }, { live_drive: true }, { live_auto_consent: true }]) {
+      writeFileSync(join(root, "neko.json"), JSON.stringify(bad), "utf8");
+      expect(() => trustProject(root, home)).toThrow("configure them globally");
+      const cfg = loadConfig({ cwd: root, home });
+      expect(cfg.projectTrust.state).toBe("error");
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("BrowserVoiceSession supports recognition-only push-to-talk mode without TTS responses", async () => {
+  const deltas: string[] = [];
+  activeVoice = new BrowserVoiceSession({
+    lang: "en-US",
+    speakResponses: false,
+    openUrl: () => {},
+    onEvent: (event) => {
+      if (event.type === "transcript-delta" && event.role === "user") deltas.push(event.delta);
+    },
+    onUtterance: async (text) => `Done: ${text}`,
+  });
+  const { url } = await activeVoice.start();
+  const parsed = new URL(url);
+  const token = parsed.hash.slice(1);
+  // SAFETY: test-owned loopback WebSocket handshake with explicit origin header.
+  const ws = new WebSocket(`${parsed.origin.replace("http:", "ws:")}/bridge`, { headers: { origin: parsed.origin } } as any);
+  await new Promise<void>((resolve, reject) => {
+    ws.addEventListener("open", () => resolve(), { once: true });
+    ws.addEventListener("error", reject, { once: true });
+  });
+  const messages: Array<{ type: string; lang?: string; text?: string }> = [];
+  const waiters: Array<(msg: { type: string; lang?: string; text?: string }) => void> = [];
+  ws.addEventListener("message", (ev) => {
+    const parsedMsg = JSON.parse(String(ev.data));
+    const waiter = waiters.shift();
+    if (waiter) waiter(parsedMsg);
+    else messages.push(parsedMsg);
+  });
+  const nextMsg = () => messages.length ? Promise.resolve(messages.shift()!) : new Promise<{ type: string; lang?: string; text?: string }>((r) => waiters.push(r));
+
+  ws.send(JSON.stringify({ type: "hello", token }));
+  expect(await nextMsg()).toEqual({ type: "ready", lang: "en-US" });
+  ws.send(JSON.stringify({ type: "partial", text: "open export menu" }));
+  ws.send(JSON.stringify({ type: "utterance", text: "open export menu" }));
+  expect(await nextMsg()).toEqual({ type: "thinking" });
+  // Recognition-only mode emits status-note rather than triggering browser speechSynthesis TTS!
+  expect(await nextMsg()).toEqual({ type: "status-note", text: "Done: open export menu" });
+  expect(deltas).toEqual(["open export menu"]);
+  ws.close();
+});
+
+test("Windows live companion scripts preserve security invariants and UTF-8 i18n packs", () => {
+  const guideSrc = readFileSync(join(scriptsDir, "live-guide.ps1"), "utf8");
+  const hudSrc = readFileSync(join(scriptsDir, "live-hud.ps1"), "utf8");
+  expect(guideSrc).toContain("WDA_EXCLUDEFROMCAPTURE");
+  expect(guideSrc).toContain("VirtualScreen");
+  expect(guideSrc).toContain("SetWindowsHookEx(13,");
+  expect(guideSrc).toContain("SetWindowsHookEx(14,");
+  expect(guideSrc).toContain("NekoGuideStdinPump");
+  expect(guideSrc).toContain("DoubleEscTriggered");
+  expect(hudSrc).toContain("WDA_EXCLUDEFROMCAPTURE");
+  expect(hudSrc).toContain("RegisterHotKey");
+  expect(hudSrc).toContain('ShowActivated="False"');
+  expect(hudSrc).toContain("NekoHudStdinPump");
+  expect(existsSync(join(scriptsDir, "live-guide.i18n.txt"))).toBe(true);
+  expect(existsSync(join(scriptsDir, "live-hud.i18n.txt"))).toBe(true);
+});
+
+test.skipIf(process.platform !== "win32")("Windows live companion scripts parse cleanly in PowerShell 5.1 and pass live IPC smoke test", async () => {
+  if (!WINDOWS_POWERSHELL) throw new Error("trusted Windows PowerShell is unavailable");
+  for (const name of ["live-guide.ps1", "live-hud.ps1"]) {
+    const filePath = join(scriptsDir, name);
+    const parseCheck = spawnSync(
+      WINDOWS_POWERSHELL,
+      [
+        "-NoProfile",
+        "-Command",
+        `$t=$null;$e=$null;[void][Management.Automation.Language.Parser]::ParseFile('${filePath.replace(/'/g, "''")}',[ref]$t,[ref]$e);if($e.Count -gt 0){$e|ForEach-Object{[Console]::Error.WriteLine($_.Message)};exit 1}`,
+      ],
+      { windowsHide: true, encoding: "utf8", timeout: 15_000 },
+    );
+    expect(parseCheck.status, `${name}: ${parseCheck.stderr}`).toBe(0);
+  }
+
+  // Live IPC smoke test: start both native Windows WPF HUD and click-through Guide overlay,
+  // send guide annotations + status + cursor move, then cleanly dispose with zero orphan processes.
+  const companion = new WindowsLiveCompanion(scriptsDir, "guide");
+  try {
+    await companion.start();
+    companion.setMode("guide", "background");
+    companion.setState("streaming", "Smoke testing Neko Live");
+    companion.showSay("Neko Live v2.1.0 smoke check");
+    companion.showGuide({ kind: "highlight", x: 120, y: 120, width: 160, height: 42, label: "Smoke highlight", stepNumber: 1 });
+    companion.showGuide({ kind: "arrow", x: 80, y: 80, x2: 120, y2: 120, label: "Look here", stepNumber: 2 });
+    companion.moveAgentCursor(200, 140, "Neko", true);
+    await Bun.sleep(150);
+    companion.clearGuide();
+  } finally {
+    await companion.dispose();
+  }
+}, 60_000);

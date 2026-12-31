@@ -1,0 +1,27 @@
+# Neko Live WPF Companion HUD strings (UTF-8, loaded at runtime by live-hud.ps1)
+brand=NEKO LIVE
+status_idle=Sẵn sàng
+status_observing=Đang quan sát...
+status_streaming=Đang suy luận...
+status_executing=Đang thực hiện...
+status_verifying=Đang kiểm chứng...
+status_awaiting=Chờ bạn xác nhận
+status_paused=Đã tạm dừng
+status_stopped=Đã dừng
+status_completed=Hoàn tất
+status_failed=Cần kiểm tra
+mode_guide=Guide
+mode_background=Background
+mode_dry_run=Dry-run
+mode_drive=Drive
+placeholder=Hỏi Neko, gõ lệnh, hoặc bấm Win+H để nói... (Ctrl+Alt+N để mở nhanh)
+btn_stop=Dừng
+btn_clear=Xóa chỉ dẫn
+btn_mic=Mic
+btn_mic_on=Đang nghe
+btn_send=Gửi
+btn_allow=Xác nhận
+btn_deny=Từ chối
+confirm_title=Cần xác nhận thao tác
+consent_title=Chia sẻ màn hình với Neko Live
+hint_footer=Esc 2 lần: dừng ngay · Win+H: đọc giọng nói Windows · Kéo thanh trên để di chuyển

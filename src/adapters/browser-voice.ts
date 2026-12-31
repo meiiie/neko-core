@@ -14,6 +14,10 @@ export interface BrowserVoiceOptions {
   openUrl?: (url: string) => void;
   now?: () => number;
   policy?: VoiceInteractionPolicy;
+  /** BCP-47 speech recognition locale (default: "vi-VN"). */
+  lang?: "vi-VN" | "en-US";
+  /** When false, operates as a recognition-only push-to-talk bridge without mandatory browser TTS. */
+  speakResponses?: boolean;
 }
 
 interface BrowserVoiceSocketData {
@@ -124,7 +128,10 @@ export class BrowserVoiceSession implements ChatGptVoiceControl {
       this.socket?.close(1000, "replaced");
       this.socket = ws;
       this.lastHeartbeat = this.now();
-      ws.send(JSON.stringify({ type: "ready" }));
+      ws.send(JSON.stringify({
+        type: "ready",
+        ...(this.options.lang ? { lang: this.options.lang } : undefined),
+      }));
       return;
     }
     if (this.socket !== ws) return;
@@ -150,8 +157,10 @@ export class BrowserVoiceSession implements ChatGptVoiceControl {
       const partial = boundedText(message.text, 8_000);
       if (!partial) return;
       this.options.onEvent?.({ type: "transcript-delta", role: "user", delta: partial });
-      const backchannel = this.policy.speechProgress(partial, this.now());
-      if (backchannel) ws.send(JSON.stringify({ type: "backchannel", text: backchannel }));
+      if (this.options.speakResponses !== false) {
+        const backchannel = this.policy.speechProgress(partial, this.now());
+        if (backchannel) ws.send(JSON.stringify({ type: "backchannel", text: backchannel }));
+      }
     } else if (message?.type === "utterance") {
       const utterance = boundedText(message.text, 16_000);
       if (!utterance) return;
@@ -173,8 +182,12 @@ export class BrowserVoiceSession implements ChatGptVoiceControl {
     try {
       const response = boundedText(await this.options.onUtterance(utterance), 24_000);
       if (!response || !this.socket) return;
-      this.speaking = true;
-      this.socket.send(JSON.stringify({ type: "response", text: response }));
+      if (this.options.speakResponses === false) {
+        this.socket.send(JSON.stringify({ type: "status-note", text: response }));
+      } else {
+        this.speaking = true;
+        this.socket.send(JSON.stringify({ type: "response", text: response }));
+      }
       this.options.onEvent?.({ type: "transcript-done", role: "assistant", text: response });
     } catch (error) {
       if (!this.socket) return;
@@ -222,13 +235,13 @@ const BROWSER_VOICE_PAGE = `<!doctype html>
 <div class="live"><span id="dot" class="dot"></span><strong id="status">Ready - microphone off</strong></div><p id="transcript" class="transcript"></p>
 <button id="start">Start</button><button id="mute" class="secondary hidden">Mute</button><button id="stop" class="secondary hidden">Stop</button><p id="error" class="error"></p><p class="hint">Speak Vietnamese or English. Closing this tab, /voice stop, /logout, or exiting Neko releases the session.</p></main>
 <script>
-const token=location.hash.slice(1),statusEl=document.getElementById('status'),transcriptEl=document.getElementById('transcript'),dot=document.getElementById('dot'),start=document.getElementById('start'),mute=document.getElementById('mute'),stop=document.getElementById('stop'),errorEl=document.getElementById('error');history.replaceState(null,'',location.pathname);let ws,recognition,active=false,muted=false,ended=false,restarting=false,speechKind='',retries=0;
+const token=location.hash.slice(1),statusEl=document.getElementById('status'),transcriptEl=document.getElementById('transcript'),dot=document.getElementById('dot'),start=document.getElementById('start'),mute=document.getElementById('mute'),stop=document.getElementById('stop'),errorEl=document.getElementById('error');history.replaceState(null,'',location.pathname);let ws,recognition,active=false,muted=false,ended=false,restarting=false,speechKind='',retries=0,recogLang='vi-VN';
 const send=(m)=>{if(ws&&ws.readyState===1)ws.send(JSON.stringify(m))};const setStatus=(s,on=false)=>{statusEl.textContent=s;dot.classList.toggle('on',on)};
-function connect(){ws=new WebSocket('ws://'+location.host+'/bridge');ws.onopen=()=>{retries=0;send({type:'hello',token});if(active){send({type:'live'});send({type:'muted',muted})}};ws.onmessage=(e)=>{const m=JSON.parse(e.data);if(m.type==='ping')send({type:'pong'});else if(m.type==='set-muted')applyMute(!!m.muted);else if(m.type==='backchannel')speak(m.text,true);else if(m.type==='thinking')setStatus('Thinking...',true);else if(m.type==='response')speak(m.text,false);else if(m.type==='cancel-speech')speechSynthesis.cancel();else if(m.type==='turn-error'){errorEl.textContent=m.message;setStatus('Listening',true)}else if(m.type==='stop')cleanup(false)};ws.onclose=()=>{if(ended)return;if(retries++<40)setTimeout(connect,1500);else cleanup(false)}}connect();setInterval(()=>send({type:'heartbeat'}),5000);
+function connect(){ws=new WebSocket('ws://'+location.host+'/bridge');ws.onopen=()=>{retries=0;send({type:'hello',token});if(active){send({type:'live'});send({type:'muted',muted})}};ws.onmessage=(e)=>{const m=JSON.parse(e.data);if(m.type==='ready'&&m.lang)recogLang=m.lang;else if(m.type==='ping')send({type:'pong'});else if(m.type==='set-muted')applyMute(!!m.muted);else if(m.type==='backchannel')speak(m.text,true);else if(m.type==='thinking')setStatus('Thinking...',true);else if(m.type==='status-note'){transcriptEl.textContent=m.text;setStatus('Listening',true)}else if(m.type==='response')speak(m.text,false);else if(m.type==='cancel-speech')speechSynthesis.cancel();else if(m.type==='turn-error'){errorEl.textContent=m.message;setStatus('Listening',true)}else if(m.type==='stop')cleanup(false)};ws.onclose=()=>{if(ended)return;if(retries++<40)setTimeout(connect,1500);else cleanup(false)}}connect();setInterval(()=>send({type:'heartbeat'}),5000);
 function voiceFor(lang){const voices=speechSynthesis.getVoices();return voices.find(v=>v.lang.toLowerCase().startsWith(lang))||voices.find(v=>v.lang.toLowerCase().startsWith('vi'))||null}
 function spoken(text){return text.replace(/\\x60{3}[\\s\\S]*?\\x60{3}/g,' đoạn mã ').replace(/https?:\\/\\/\\S+/g,' đường dẫn ').replace(/[*_#>\\x60~|]/g,' ').replace(/\\s+/g,' ').trim().slice(0,12000)}
 function speak(text,backchannel){const clean=spoken(text);if(!clean||ended)return;if(!backchannel)speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(clean);u.lang='vi-VN';u.voice=voiceFor('vi');u.volume=backchannel ? 0.72 : 1;u.rate=backchannel ? 1.08 : 1.02;speechKind=backchannel?'backchannel':'response';if(!backchannel)setStatus('Speaking - you can interrupt',true);u.onend=()=>{if(speechKind==='response'){send({type:'speaking-done'});setStatus('Listening',true)}speechKind=''};u.onerror=()=>{speechKind='';if(!backchannel)setStatus('Listening',true)};speechSynthesis.speak(u)}
-function createRecognition(){const R=window.SpeechRecognition||window.webkitSpeechRecognition;if(!R)throw new Error('This browser does not provide Speech Recognition. Use current Chrome/Edge or choose OS Dictation.');const r=new R();r.continuous=true;r.interimResults=true;r.lang='vi-VN';r.onstart=()=>{restarting=false;setStatus(muted?'Muted':'Listening',!muted);send({type:'live'})};r.onspeechstart=()=>{if(speechSynthesis.speaking&&speechKind==='response')speechSynthesis.cancel();send({type:'speech-start'});setStatus('Listening',true)};r.onresult=(e)=>{let partial='',finalText='';for(let i=e.resultIndex;i<e.results.length;i++){const t=e.results[i][0].transcript;if(e.results[i].isFinal)finalText+=t;else partial+=t}const shown=(partial||finalText).trim();if(shown)transcriptEl.textContent='> '+shown;if(partial.trim())send({type:'partial',text:partial});if(finalText.trim())send({type:'utterance',text:finalText})};r.onerror=(e)=>{if(e.error!=='aborted'&&e.error!=='no-speech'){errorEl.textContent='Speech recognition: '+e.error;setStatus('Voice unavailable')}};r.onend=()=>{if(active&&!muted&&!ended&&!restarting){restarting=true;setTimeout(()=>{try{r.start()}catch{}},180)}};return r}
+function createRecognition(){const R=window.SpeechRecognition||window.webkitSpeechRecognition;if(!R)throw new Error('This browser does not provide Speech Recognition. Use current Chrome/Edge or choose OS Dictation.');const r=new R();r.continuous=true;r.interimResults=true;r.lang=recogLang;r.onstart=()=>{restarting=false;setStatus(muted?'Muted':'Listening',!muted);send({type:'live'})};r.onspeechstart=()=>{if(speechSynthesis.speaking&&speechKind==='response')speechSynthesis.cancel();send({type:'speech-start'});setStatus('Listening',true)};r.onresult=(e)=>{let partial='',finalText='';for(let i=e.resultIndex;i<e.results.length;i++){const t=e.results[i][0].transcript;if(e.results[i].isFinal)finalText+=t;else partial+=t}const shown=(partial||finalText).trim();if(shown)transcriptEl.textContent='> '+shown;if(partial.trim())send({type:'partial',text:partial});if(finalText.trim())send({type:'utterance',text:finalText})};r.onerror=(e)=>{if(e.error!=='aborted'&&e.error!=='no-speech'){errorEl.textContent='Speech recognition: '+e.error;setStatus('Voice unavailable')}};r.onend=()=>{if(active&&!muted&&!ended&&!restarting){restarting=true;setTimeout(()=>{try{r.start()}catch{}},180)}};return r}
 function applyMute(value){muted=value;mute.textContent=muted?'Unmute':'Mute';if(!recognition)return;if(muted){recognition.stop();setStatus('Muted');dot.classList.remove('on')}else{try{recognition.start()}catch{}setStatus('Listening',true)}send({type:'muted',muted})}
 async function begin(){start.disabled=true;errorEl.textContent='';setStatus('Requesting microphone...');try{recognition=createRecognition();active=true;recognition.start();start.classList.add('hidden');mute.classList.remove('hidden');stop.classList.remove('hidden')}catch(e){errorEl.textContent=e&&e.message?e.message:String(e);setStatus('Voice unavailable');start.disabled=false}}
 function cleanup(notify=true){if(ended)return;ended=true;active=false;if(notify)send({type:'stop'});try{recognition&&recognition.abort()}catch{}speechSynthesis.cancel();setStatus('Stopped');dot.classList.remove('on');mute.classList.add('hidden');stop.classList.add('hidden')}

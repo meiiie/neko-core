@@ -1,5 +1,16 @@
 # Neko Core work log
 
+## 2026-12-31 - v2.1.0 Neko Live floating desktop companion
+
+Prepared from main `0b7f47a217f77b32e2f70323f669c7445bdc0287` following cross-model architecture review with GPT-6.3 Astra (`codex exec`). Adds **Neko Live** (`neko live` and `/live`) built around pure hexagonal core primitives (`src/core/live-dsl.ts`, `src/core/live-ports.ts`, `src/core/live-safety.ts`, `src/core/live-session.ts`), isolated `ResidentUiaHost` execution without ambiguous mutation retry (`src/adapters/live-computer.ts`), two capture-excluded Windows 11 native surfaces (`skills/computer-use/scripts/live-hud.ps1` WPF floating HUD + `live-guide.ps1` click-through `VirtualScreen` Guide/Cursor overlay and global Double-Esc/Drive takeover monitor), and recognition-only push-to-talk Vietnamese/English speech input on `BrowserVoiceSession` (`src/adapters/browser-voice.ts`). See [candidate record](RELEASE-2.1.0.md).
+
+Windows candidate verification with Bun `1.4.0+34cbb9a40`, Node `v22.14.0`, and `gitleaks 8.24.2`:
+- `bun run typecheck` and `bun run lint` (`oxlint`, 506 files): exit 0 (0 warnings, 0 errors).
+- Regression suites (`test/live-mode.test.ts`, `test/architecture.test.ts`, `test/public-api.test.ts`, `test/release-version.test.ts`, `test/browser-voice.test.ts`, `test/computer-background-policy.test.ts`, `test/windows-uia-host.test.ts`, `test/windows-uia-task-admission.test.ts`, `test/v2-harness-pillars.test.ts`, `test/required-artifacts.test.ts`, `test/tools.test.ts`, `test/registry.test.ts`, `test/chat-ui.test.tsx`, `test/voice-interaction.test.ts`, `test/chatgpt-voice.test.ts`, `test/project-trust.test.ts`, `test/cli-yolo-diagnostics.test.ts`): 227 pass, 1 platform skip, 0 fail (including PowerShell 5.1 AST parse + live Windows 11 WPF HUD & click-through Guide IPC smoke test).
+- `node bin/neko-source.cjs doctor`, `policy`, and `commands`: exit 0 (`neko-core 2.1.0`, `[agent] live` registered).
+- `bun run build` compiles `dist/neko.exe` (998 modules, 506.6 KB embedded `skills/` with all four Live assets verified inside the binary), passing `__uiprobe` (`ui-ok (NODE_ENV=production)`), real-PTY `input-probe`, `acp-smoke` (`protocol v1, neko-core 2.1.0`), `e2e-startup-lifecycle`, `e2e-startup-input`, `NEKO_INCR=0` fallback lifecycle, and 3 consecutive `e2e-conpty-ghost.ts` runs (`typed-echo` 181/179/232 ms, `footer-copies=1`, no ghost).
+- `gitleaks 8.24.2` scans across `src/core`, `src/adapters`, `skills/computer-use/scripts`, `bin/neko.ts`, `test/live-mode.test.ts`, and `git diff origin/main..HEAD` report 0 leaks.
+
 ## 2026-12-31 - v2.0.1 Windows GUI hardening patch
 
 Prepared from main `88686f9aa1a9f30904b0735b02d3b29a94a498c9`. Fixes the real Windows 11 WinUI 3 `computer read` / `watch` crash (`Cannot convert value "∞" to type "System.Int32"`), adds readable non-password `Document`/`Edit` content extraction and `IsPassword` redaction, adds CRLF normalization and one clear-and-reapply pass to `computer setvalue`, blacks out visible password-manager and Windows Security windows in desktop screenshots, and adds a global Double-Esc kill switch (`WH_KEYBOARD_LL`) plus consistent foreground overlay presence in `overlay.ps1` and `resident-uia.ps1`. See [candidate record](RELEASE-2.0.1.md).

@@ -153,11 +153,17 @@ function hasUnsafeConfigStructure(root: any): boolean {
   return false;
 }
 
+function hasPrivilegeLiveConfig(entry: any): boolean {
+  return Object.hasOwn(entry, "live_mode")
+    || Object.hasOwn(entry, "live_drive")
+    || Object.hasOwn(entry, "live_auto_consent");
+}
+
 function hasExecutableProjectConfig(data: any): boolean {
   if (hasUnsafeConfigStructure(data)) return true;
   // A checkout may tune declarative model behavior after exact-cwd trust, but it must never grant
-  // itself external write or foreground input authority. Those capabilities are user-global/env policy.
-  if (Object.hasOwn(data, "additional_write_roots") || Object.hasOwn(data, "computer_use_input_policy")) return true;
+  // itself external write, foreground input, or live drive/consent authority. Those capabilities are user-global/env policy.
+  if (Object.hasOwn(data, "additional_write_roots") || Object.hasOwn(data, "computer_use_input_policy") || hasPrivilegeLiveConfig(data)) return true;
   if (nonEmptyExecutableMap(Object.hasOwn(data, "hooks") ? data.hooks : undefined)
     || nonEmptyExecutableMap(Object.hasOwn(data, "mcp_servers") ? data.mcp_servers : undefined)
     || nonEmptyExecutableMap(Object.hasOwn(data, "mcpServers") ? data.mcpServers : undefined)) return true;
@@ -165,6 +171,7 @@ function hasExecutableProjectConfig(data: any): boolean {
   if (profiles !== undefined && !isObject(profiles)) return true;
   return isObject(profiles) && Object.values(profiles).some((profile) => isObject(profile)
     && (Object.hasOwn(profile, "additional_write_roots") || Object.hasOwn(profile, "computer_use_input_policy")
+      || hasPrivilegeLiveConfig(profile)
       || nonEmptyExecutableMap(profile.hooks) || nonEmptyExecutableMap(profile.mcp_servers)
       || nonEmptyExecutableMap(profile.mcpServers)));
 }
