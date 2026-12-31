@@ -65,13 +65,16 @@ public static class NekoLiveInputMonitor {
 
   [StructLayout(LayoutKind.Sequential)]
   public struct MSLLHOOKSTRUCT {
-    public int x; public int y; public uint mouseData; public uint flags; public uint time; public IntPtr extra;
+    public int x; public int y; public uint mouseData; public uint flags; public uint time; public UIntPtr extra;
   }
 
   [StructLayout(LayoutKind.Sequential)]
   public struct KBDLLHOOKSTRUCT {
-    public uint vkCode; public uint scanCode; public uint flags; public uint time; public IntPtr extra;
+    public uint vkCode; public uint scanCode; public uint flags; public uint time; public UIntPtr extra;
   }
+
+  public const uint NEKO_EVENT_TAG = 0x4E454B4Fu;
+  static readonly UIntPtr NEKO_EXTRA = new UIntPtr(NEKO_EVENT_TAG);
 
   static IntPtr _mouseHook = IntPtr.Zero;
   static IntPtr _keyHook = IntPtr.Zero;
@@ -96,17 +99,17 @@ public static class NekoLiveInputMonitor {
   static IntPtr MouseCallback(int nCode, IntPtr wParam, IntPtr lParam) {
     if (nCode >= 0 && DriveArmed) {
       MSLLHOOKSTRUCT info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
-      bool injected = (info.flags & 0x01) != 0;
-      if (!injected) {
+      bool isNeko = info.extra == NEKO_EXTRA;
+      if (!isNeko) {
         int msg = wParam.ToInt32();
         if (msg == 0x0201 || msg == 0x0204 || msg == 0x020A) { // LBUTTONDOWN, RBUTTONDOWN, WHEEL
           Interlocked.Exchange(ref TakeoverTriggered, 1);
-        } else if (msg == 0x0200) { // MOUSEMOVE beyond threshold
+        } else if (msg == 0x0200) { // MOUSEMOVE beyond crisp 24px threshold
           if (_anchorX == int.MinValue) { _anchorX = info.x; _anchorY = info.y; }
           else {
             int dx = info.x - _anchorX;
             int dy = info.y - _anchorY;
-            if ((dx * dx + dy * dy) > (64 * 64)) {
+            if ((dx * dx + dy * dy) > (24 * 24)) {
               Interlocked.Exchange(ref TakeoverTriggered, 1);
             }
           }
@@ -120,8 +123,8 @@ public static class NekoLiveInputMonitor {
     if (nCode >= 0) {
       int msg = wParam.ToInt32();
       KBDLLHOOKSTRUCT info = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
-      bool injected = (info.flags & 0x10) != 0;
-      if (!injected && info.vkCode == 0x1B) { // VK_ESCAPE
+      bool isNeko = info.extra == NEKO_EXTRA;
+      if (!isNeko && info.vkCode == 0x1B) { // VK_ESCAPE
         if (msg == 0x0100 || msg == 0x0104) { // KEYDOWN / SYSKEYDOWN
           if (!_escHeld) {
             _escHeld = true;

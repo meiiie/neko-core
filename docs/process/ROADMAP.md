@@ -1,6 +1,6 @@
 # Neko Core roadmap
 
-## Current status (2026-12-31) - v2.2.0 prepared; v2.1.0 published
+## Current status (2026-12-31) - v2.2.1 prepared; v2.2.0 published
 
 Neko Core is a production terminal agent with a stable public CLI, embeddable core, and ACP v1 server.
 The current 1.x platform includes:
@@ -25,8 +25,17 @@ The current 1.x platform includes:
 - resumable, disk-streamed release downloads plus compressed transfer artifacts, with final binary digest and
   embedded-version verification before atomic activation.
 
-**Branch:** `main`. **Current release:** [v2.1.0](https://github.com/meiiie/neko-core/releases/tag/v2.1.0); v2.2.0 is prepared, not yet published.
-Publication verified for prior baseline: latest points to v2.1.0, with all 17 release assets.
+**Branch:** `main`. **Current release:** [v2.2.0](https://github.com/meiiie/neko-core/releases/tag/v2.2.0); v2.2.1 is prepared, not yet published.
+Publication verified for prior baseline: latest points to v2.2.0, with all 17 release assets.
+
+The v2.2.1 patch upgrades **Neko Live** with non-hijacking Windows 11 cursor
+input modeled on Skydive/Freefall principles: Tier 1 semantic UIA routing for
+`click_ref` (`invoke`/`toggle`) and `scroll` (`ScrollPattern`) with zero cursor
+movement and zero focus stealing, Tier 2/3 tagged `ClickPreservingCursor` and
+`ScrollPreservingCursor` (`NEKO_EVENT_TAG = 0x4E454B4F`) with occluded-window
+protection and exact `(dx=0, dy=0)` cursor restoration (yielding immediately on
+user motion), and crisp `24px` instant Drive takeover plus remote-desktop
+override in `live-guide.ps1`. See [candidate record](RELEASE-2.2.1.md).
 
 The v2.2.0 release upgrades **Neko Live** (`neko live` and `/live`) with
 Freefall-grade desktop precision and speed: opt-in structured JSON UIA geometry
