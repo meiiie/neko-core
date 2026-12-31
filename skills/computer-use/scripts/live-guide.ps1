@@ -11,11 +11,6 @@ $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 
-try {
-  Add-Type 'using System; using System.Runtime.InteropServices; public static class NekoGuideDpi { [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value); }'
-  [void][NekoGuideDpi]::SetProcessDpiAwarenessContext([IntPtr](-4))
-} catch {}
-
 Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @"
 using System;
 using System.Collections.Concurrent;
@@ -25,13 +20,16 @@ using System.Threading;
 using System.Windows.Forms;
 
 public class NekoLiveGuideForm : Form {
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
   [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
   public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
   public const uint SWP_NOACTIVATE = 0x0010;
   public const uint SWP_NOMOVE = 0x0002;
   public const uint SWP_NOSIZE = 0x0001;
+  public const int SW_SHOWNOACTIVATE = 4;
 
   public NekoLiveGuideForm() {
     this.SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
@@ -53,6 +51,7 @@ public class NekoLiveGuideForm : Form {
 
   public void ApplyCaptureExclusion() {
     try { SetWindowDisplayAffinity(this.Handle, WDA_EXCLUDEFROMCAPTURE); } catch {}
+    try { ShowWindow(this.Handle, SW_SHOWNOACTIVATE); } catch {}
     try { SetWindowPos(this.Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); } catch {}
   }
 }
@@ -175,6 +174,8 @@ public static class NekoGuideStdinPump {
   }
 }
 "@
+
+try { [void][NekoLiveGuideForm]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch {}
 
 function Emit-Event([hashtable]$payload) {
   $payload["sessionId"] = $sessionId
@@ -423,10 +424,16 @@ $form.Add_Paint({
   }
 })
 
-$form.Add_Shown({
+# Use Load (not Shown): windowsHide=true sets STARTF_USESHOWWINDOW=SW_HIDE on consoleless parents,
+# which can suppress Form.Shown on headless Windows runners while Form.Load always fires on Handle creation.
+$script:readySent = $false
+$form.Add_Load({
+  if ($script:readySent) { return }
+  $script:readySent = $true
   $form.ApplyCaptureExclusion()
   [NekoLiveInputMonitor]::Install()
   [NekoGuideStdinPump]::Start()
+  $timer.Start()
   Emit-Event @{ event = "ready"; pid = $PID; originX = $script:originX; originY = $script:originY; width = $form.Width; height = $form.Height }
 })
 
@@ -540,7 +547,6 @@ $timer.Add_Tick({
   } catch {}
 })
 
-$timer.Start()
 try {
   [System.Windows.Forms.Application]::Run($form)
 } finally {
