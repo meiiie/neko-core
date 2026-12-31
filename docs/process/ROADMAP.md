@@ -1,6 +1,6 @@
 # Neko Core roadmap
 
-## Current status (2026-12-31) - v2.0.0 prepared; v1.9.6 published
+## Current status (2026-12-31) - v2.0.1 prepared; v2.0.0 published
 
 Neko Core is a production terminal agent with a stable public CLI, embeddable core, and ACP v1 server.
 The current 1.x platform includes:
@@ -25,8 +25,16 @@ The current 1.x platform includes:
 - resumable, disk-streamed release downloads plus compressed transfer artifacts, with final binary digest and
   embedded-version verification before atomic activation.
 
-**Branch:** `main`. **Current release:** [v1.9.6](https://github.com/meiiie/neko-core/releases/tag/v1.9.6); v2.0.0 is prepared, not yet published.
-Publication verified for prior baseline: latest points to v1.9.6, with all 17 release assets.
+**Branch:** `main`. **Current release:** [v2.0.0](https://github.com/meiiie/neko-core/releases/tag/v2.0.0); v2.0.1 is prepared, not yet published.
+Publication verified for prior baseline: latest points to v2.0.0, with all 17 release assets.
+
+The v2.0.1 patch hardens the Windows desktop GUI helpers (`resident-uia.ps1`,
+`uia.ps1`, `screenshot.ps1`, `overlay.ps1`) by fixing `Rect.Empty` (`Infinity`)
+crashes on WinUI 3 apps such as Windows 11 Notepad, surfacing readable editor
+text while redacting `IsPassword` fields, adding CRLF/clear-retry handling to
+`setvalue`, blacking out visible password-manager windows during desktop
+screenshots, and adding a global Double-Esc kill switch plus consistent
+foreground overlay presence. See [candidate record](RELEASE-2.0.1.md).
 
 The v2.0.0 release introduces five zero-dependency harness architecture pillars
 (pre-commit mutation guard with script tainting and same-batch abort, atomic

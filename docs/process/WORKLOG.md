@@ -1,5 +1,17 @@
 # Neko Core work log
 
+## 2026-12-31 - v2.0.1 Windows GUI hardening patch
+
+Prepared from main `88686f9aa1a9f30904b0735b02d3b29a94a498c9`. Fixes the real Windows 11 WinUI 3 `computer read` / `watch` crash (`Cannot convert value "∞" to type "System.Int32"`), adds readable non-password `Document`/`Edit` content extraction and `IsPassword` redaction, adds CRLF normalization and one clear-and-reapply pass to `computer setvalue`, blacks out visible password-manager and Windows Security windows in desktop screenshots, and adds a global Double-Esc kill switch (`WH_KEYBOARD_LL`) plus consistent foreground overlay presence in `overlay.ps1` and `resident-uia.ps1`. See [candidate record](RELEASE-2.0.1.md).
+
+Windows candidate verification with Bun `1.4.0+34cbb9a40`, Node `v22.14.0`, and `gitleaks 8.24.2`:
+- Live probe against real Windows 11 Notepad (`Untitled - Notepad` and a modified Notepad window containing 43/77 `Rect.Empty` elements): `computer read` returns `ok=true` with document text and zero `∞ -> Int32` errors.
+- PowerShell 5.1 AST parse check across `resident-uia.ps1`, `uia.ps1`, `screenshot.ps1`, `overlay.ps1`, and `display.ps1`: 0 parse errors; `display.ps1` exits 0 (`1920x1080`, `dpi=120 scale=125%`).
+- `bun run typecheck` and `bun run lint` (`oxlint`, 498 files): exit 0 (0 warnings, 0 errors).
+- Regression suites (`test/release-version.test.ts`, `test/architecture.test.ts`, `test/public-api.test.ts`, `test/computer-background-policy.test.ts`, `test/windows-uia-host.test.ts`, `test/windows-uia-task-admission.test.ts`, `test/tools.test.ts`, `test/v2-harness-pillars.test.ts`, `test/required-artifacts.test.ts`): 81 pass, 1 platform skip, 0 fail (including live WPF `Rect.Empty` + `TextBox` + `PasswordBox` redaction test).
+- `node bin/neko-source.cjs doctor` and `policy`: exit 0 (`neko-core 2.0.1`).
+- `bun run build` (`dist/neko.exe`, `__uiprobe`, `input-probe`, `acp-smoke` `protocol v1, neko-core 2.0.1`, `e2e-startup-lifecycle`, `e2e-startup-input`), `NEKO_INCR=0` fallback lifecycle, and 3 consecutive `e2e-conpty-ghost.ts` runs (`typed-echo` 175/179/178 ms, `footer-copies=1`, no ghost): all exit 0.
+
 ## 2026-12-31 - v2.0.0 release preparation
 
 Prepared from main `c2e390e4d8e3cc7c8df448d4d79f68d33c49dc46`. Scope since v1.9.6 includes merged `main` PRs `#117`, `#119`, `#121`, `#122`, `#123`, `#124`, `#125`, and `#126`, plus five zero-dependency harness architecture pillars backported into `src/core/` and `src/adapters/`:
