@@ -17,11 +17,12 @@ try {
 } catch {}
 
 Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase
-Add-Type -TypeDefinition @"
+Add-Type -ReferencedAssemblies PresentationCore,WindowsBase -TypeDefinition @"
 using System;
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Windows.Interop;
 
 public static class NekoHudNative {
   [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
@@ -38,6 +39,22 @@ public static class NekoHudNative {
   public const uint VK_N = 0x4E;
   public const int WM_HOTKEY = 0x0312;
   public const int HOTKEY_SUMMON_ID = 0x4E4B;
+  public static int HotkeyTriggered = 0;
+
+  static IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) {
+    if (msg == WM_HOTKEY && wParam.ToInt32() == HOTKEY_SUMMON_ID) {
+      Interlocked.Exchange(ref HotkeyTriggered, 1);
+      handled = true;
+    }
+    return IntPtr.Zero;
+  }
+
+  public static void AttachHotkeyHook(IntPtr hwnd) {
+    HwndSource source = HwndSource.FromHwnd(hwnd);
+    if (source != null) {
+      source.AddHook(new HwndSourceHook(WndProc));
+    }
+  }
 }
 
 public static class NekoHudStdinPump {
@@ -378,16 +395,7 @@ $window.Add_SourceInitialized({
     $ex = [NekoHudNative]::GetWindowLong($script:hwnd, [NekoHudNative]::GWL_EXSTYLE)
     [void][NekoHudNative]::SetWindowLong($script:hwnd, [NekoHudNative]::GWL_EXSTYLE, ($ex -bor [NekoHudNative]::WS_EX_TOOLWINDOW))
     [void][NekoHudNative]::RegisterHotKey($script:hwnd, [NekoHudNative]::HOTKEY_SUMMON_ID, ([NekoHudNative]::MOD_CONTROL -bor [NekoHudNative]::MOD_ALT -bor [NekoHudNative]::MOD_NOREPEAT), [NekoHudNative]::VK_N)
-    $source = [System.Windows.Interop.HwndSource]::FromHwnd($script:hwnd)
-    $source.AddHook({
-      param([IntPtr]$h, [int]$msg, [IntPtr]$wParam, [IntPtr]$lParam, [ref]$handled)
-      if ($msg -eq [NekoHudNative]::WM_HOTKEY -and $wParam.ToInt32() -eq [NekoHudNative]::HOTKEY_SUMMON_ID) {
-        [void]$window.Activate()
-        [void]$inputBox.Focus()
-        $handled.Value = $true
-      }
-      return [IntPtr]::Zero
-    })
+    [NekoHudNative]::AttachHotkeyHook($script:hwnd)
   } catch {}
   [NekoHudStdinPump]::Start()
   Emit-HudEvent @{ event = "ready"; pid = $PID }
@@ -401,6 +409,10 @@ $timer.Add_Tick({
       $timer.Stop()
       $window.Close()
       return
+    }
+    if ([System.Threading.Interlocked]::Exchange([ref][NekoHudNative]::HotkeyTriggered, 0) -eq 1) {
+      [void]$window.Activate()
+      [void]$inputBox.Focus()
     }
     $raw = $null
     while ([NekoHudStdinPump]::Queue.TryDequeue([ref]$raw)) {

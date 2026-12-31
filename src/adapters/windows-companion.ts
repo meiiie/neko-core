@@ -150,6 +150,8 @@ export class WindowsLiveCompanion implements LiveCompanionHost {
       );
       if (role === "hud") this.hud = child;
       else this.guide = child;
+      // Guard against async EPIPE if a helper exits right as a command or teardown write fires.
+      child.stdin.on("error", () => {});
 
       let settled = false;
       let stderrTail = "";
