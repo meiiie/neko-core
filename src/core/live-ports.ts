@@ -60,6 +60,8 @@ export interface LiveObservation {
   readonly readableSummary?: string;
   /** Optional sanitized screenshot data URL (omitted when unchanged, private, or vision disabled). */
   readonly imageDataUrl?: string;
+  /** Optional privacy-masked 512px JPEG thumbnail for Slow-turn multi-frame visual history. */
+  readonly historyThumbnailDataUrl?: string;
   readonly frameChanged: boolean;
 }
 
@@ -79,6 +81,9 @@ export interface LiveStepTiming {
   readonly firstTokenMs?: number;
   readonly execMs?: number;
   readonly readbackMs?: number;
+  readonly route?: "instant" | "fast" | "slow";
+  readonly escalationReason?: string;
+  readonly distinctEffortTier?: boolean;
 }
 
 export type LiveSessionState =

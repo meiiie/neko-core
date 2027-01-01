@@ -75,6 +75,10 @@ export interface UiaRequest {
   strictPrivate?: boolean;
   /** Optional JPEG quality (50..95) when capturePath ends in .jpg/.jpeg. */
   jpegQuality?: number;
+  /** Optional secondary compact thumbnail output path (e.g. 512px JPEG for Slow-turn visual history). */
+  thumbPath?: string;
+  /** Optional thumbnail width (160..1024; defaults to 512 when thumbPath is set). */
+  thumbWidth?: number;
 }
 
 export interface UiaResponse {

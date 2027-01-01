@@ -148,6 +148,37 @@ export type {
 } from "./core/live-readback.ts";
 
 export {
+  DEFAULT_DUAL_ROUTE_CONFIG,
+  acceptSlowShortPlan,
+  canonicalLiveActionKey,
+  computeStepsSinceProgress,
+  countTrailingRepeatedAction,
+  createEpisodeEvent,
+  decidePreTurnRoute,
+  detectActionOscillation,
+  formatCompactEpisodeHistory,
+  formatVisiblePlanSegment,
+  hasDistinctSlowEffort,
+  resolveLiveEffortPair,
+  resolveVisiblePlan,
+  sanitizeLiveSingleLine,
+  shouldVerifyFastFinish,
+} from "./core/live-dual-route.ts";
+export type {
+  DualRouteConfig,
+  DualRouteDecision,
+  LiveEffortPair,
+  LiveEpisodeEvent,
+  LiveEscalationReason,
+  LiveRouteKind,
+  LiveShortPlan,
+  PreTurnRouteInput,
+  VerifyFinishDecision,
+  VerifyFinishInput,
+  VisibleShortPlan,
+} from "./core/live-dual-route.ts";
+
+export {
   LiveSessionEngine,
   formatLiveObservationPrompt,
 } from "./core/live-session.ts";

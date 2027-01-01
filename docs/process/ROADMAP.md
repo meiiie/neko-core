@@ -1,6 +1,6 @@
 # Neko Core roadmap
 
-## Current status (2026-12-31) - v2.2.1 prepared; v2.2.0 published
+## Current status (2027-01-01) - v2.3.0 prepared; v2.2.1 published
 
 Neko Core is a production terminal agent with a stable public CLI, embeddable core, and ACP v1 server.
 The current 1.x platform includes:
@@ -25,8 +25,20 @@ The current 1.x platform includes:
 - resumable, disk-streamed release downloads plus compressed transfer artifacts, with final binary digest and
   embedded-version verification before atomic activation.
 
-**Branch:** `main`. **Current release:** [v2.2.0](https://github.com/meiiie/neko-core/releases/tag/v2.2.0); v2.2.1 is prepared, not yet published.
-Publication verified for prior baseline: latest points to v2.2.0, with all 17 release assets.
+**Branch:** `main`. **Current release:** [v2.2.1](https://github.com/meiiie/neko-core/releases/tag/v2.2.1); v2.3.0 is prepared, not yet published.
+Publication verified for prior baseline: latest points to v2.2.1, with all 17 release assets.
+
+The v2.3.0 release brings SkyCUA-inspired (`arXiv:2612.48821`) dual-speed
+**Fast–Slow collaboration** to **Neko Live**: a pure `src/core/live-dual-route.ts`
+controller that runs routine steps on the Fast effort tier and escalates for at
+most one bounded Slow intervention step (inheriting the user's saved `/effort`
+ceiling such as `max` or `high`) on canonical action loops, verified A-B-A-B
+oscillations, no-progress stalls, `outcome_unknown` recovery, or uncertain
+`verify_finish` completions (with duplicate-replay protection), paired with
+Slow-authored single-line sanitized `plan` handoff (anti-echo TTL=3, secret
+redaction), explicit `infeasible` refusals, compact redacted episode ledgers,
+and Slow-only privacy-masked `512px` rolling visual history thumbnails. See
+[candidate record](RELEASE-2.3.0.md).
 
 The v2.2.1 patch upgrades **Neko Live** with non-hijacking Windows 11 cursor
 input modeled on Skydive/Freefall principles: Tier 1 semantic UIA routing for
