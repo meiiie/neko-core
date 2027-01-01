@@ -181,8 +181,8 @@ export function liveApprovalFingerprint(
 
 /** Deterministic safety decision for one parsed LiveCommand before execution. */
 export function decideLiveAction(command: LiveCommand, context: LiveSafetyContext): LiveDecision {
-  // 0. Non-mutating communication & timing commands.
-  if (command.op === "say" || command.op === "done" || command.op === "wait") {
+  // 0. Non-mutating communication, planning, refusal, & timing commands.
+  if (command.op === "say" || command.op === "plan" || command.op === "done" || command.op === "infeasible" || command.op === "wait") {
     return { kind: "allow" };
   }
 

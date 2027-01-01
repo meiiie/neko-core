@@ -6,6 +6,29 @@ All notable changes to Neko Core are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.3.0] - 2027-01-01
+
+### Added
+
+- **SkyCUA-inspired dual-speed Fast–Slow collaboration for Neko Live** (`src/core/live-dual-route.ts`, `src/core/live-session.ts`, `src/core/live-dsl.ts`, `src/core/live-safety.ts`, `src/core/live-ports.ts`, `src/core/windows-uia-host.ts`, `src/adapters/live-computer.ts`, `src/adapters/live-runtime.ts`, `src/adapters/windows-companion.ts`, `skills/computer-use/scripts/resident-uia.ps1`):
+  - **Effort-ceiling-aware Fast–Slow routing (`resolveLiveEffortPair`, `decidePreTurnRoute`)**: honors Neko's saved `/effort` preference as a strict upper bound (`max`/`high`/`medium` -> Fast `"low"`, Slow user ceiling; `"low"` -> Fast `"off"`, Slow `"low"`; `"off"` -> both `"off"`). Fast runs by default; Slow intervenes for at most one step (`maxSlowEscalations = 3`) with a strict post-Slow cooldown (returning immediately to Fast except on safety-critical `outcome_unknown` recovery).
+  - **Frame-independent canonical loop & A-B-A-B oscillation detection (`canonicalLiveActionKey`, `countTrailingRepeatedAction`, `detectActionOscillation`, `computeStepsSinceProgress`)**: keys actions by native `windowHwnd`, `stableElementKey` (`runtimeId`), and 16px-quantized click buckets (never volatile `@N` indices or raw typed/password text), catching stalls and verified toggle oscillations in both visual and Private App UIA-only modes.
+  - **Hardened Slow-authored `plan` handoff & explicit `infeasible` refusal**: adds `plan "<short tactical note>"` (Slow-route only, single-line sanitized against newline header spoofing, secret/token redacted, anti-echo TTL=3 that never resets `createdAtTurn` on re-emission, untrusted `TACTICAL_NOTE` framing, purged on scope/mode/interrupt/takeover) and `infeasible "<reason>"` (`LiveTurnOutcome.status = "infeasible"`, never intercepted by `verify_finish`, with explicit English DSL verb preservation for Vietnamese prompts).
+  - **Readback-gated `verify_finish` with double-submit protection (`shouldVerifyFastFinish`)**: escalates uncertain Fast `done` and prose-fallback completions (`inconclusive`/`unchanged`/`outcome_unknown` or unrecovered stalls) to Slow while blocking duplicate replay of the last inconclusive canonical action and surfacing `unverifiedFinish` when slow budget is exhausted.
+  - **Slow-only multi-resolution rolling visual history**: `resident-uia.ps1` (`Invoke-Capture`) optionally writes a privacy-masked `512px` JPEG thumbnail (~32 KB) in the same `CopyFromScreen` pass (`thumbPath`). `LiveSessionEngine` keeps 0 history thumbnails on Fast turns (preserving TTFT and prompt caching) and attaches up to 2 deduplicated `512px` thumbnails plus the guaranteed `1280px` current frame on Slow turns (purged on new intent, scope/mode switch, interrupt, and takeover).
+- Exported pure dual-route primitives (`DEFAULT_DUAL_ROUTE_CONFIG`, `acceptSlowShortPlan`, `canonicalLiveActionKey`, `computeStepsSinceProgress`, `countTrailingRepeatedAction`, `createEpisodeEvent`, `decidePreTurnRoute`, `detectActionOscillation`, `formatCompactEpisodeHistory`, `formatVisiblePlanSegment`, `hasDistinctSlowEffort`, `resolveLiveEffortPair`, `resolveVisiblePlan`, `sanitizeLiveSingleLine`, `shouldVerifyFastFinish`, and types) from `src/index.ts`.
+
+### Fixed
+
+- Fixed a blindness edge case in `LiveSessionEngine` where unchanged-frame Slow escalations (`stall`, `unchanged`, `verify_finish`) omitted the current `1280px` screenshot.
+- Gated `VisualCycleTracker` observations to turn 1 and post-mutation turns and reset the tracker after Slow interventions to eliminate false-positive stalls after `wait`/`say` and back-to-back Slow budget burn.
+- JSON-quoted window titles and sanitized embedded newlines in DSL free-text arguments (`say`, `plan`, `done`, `infeasible`) and compact episode ledgers (`RECENT_ACTIONS`).
+- Fixed `max_turns` state transition in `LiveSessionEngine` to report `"failed"` instead of `"completed"`.
+
+### Compatibility and limits
+
+- All 2.2.x, 2.1.x, 2.0.x, and 1.x CLI, session, ACP v1, background input policy, legacy UIA text/GIF, and SDK contracts remain backwards-compatible; zero new npm dependencies were added.
+
 ## [2.2.1] - 2026-12-31
 
 ### Fixed

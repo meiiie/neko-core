@@ -324,7 +324,13 @@ export class WindowsLiveCompanion implements LiveCompanionHost {
 
   showTiming(timing: LiveStepTiming, source: "instant" | "planner"): void {
     const parts: string[] = [];
-    if (source === "instant") parts.push("instant");
+    if (source === "instant" || timing.route === "instant") {
+      parts.push("instant");
+    } else if (timing.route === "slow") {
+      parts.push(timing.escalationReason ? `slow:${timing.escalationReason}` : "slow");
+    } else if (timing.route === "fast") {
+      parts.push("fast");
+    }
     parts.push(`obs ${Math.round(timing.observeMs)}ms`);
     if (timing.firstTokenMs !== undefined) parts.push(`ttft ${Math.round(timing.firstTokenMs)}ms`);
     if (timing.execMs !== undefined) parts.push(`act ${Math.round(timing.execMs)}ms`);
@@ -455,7 +461,14 @@ export class TerminalLiveCompanion implements LiveCompanionHost {
     this.log(title ? `[live] pinned private window: ${terminalSafeText(title)}` : "[live] unpinned private window");
   }
   showTiming(timing: LiveStepTiming, source: "instant" | "planner"): void {
-    const parts = [source === "instant" ? "instant" : "planner", `obs=${Math.round(timing.observeMs)}ms`];
+    const routeLabel = source === "instant" || timing.route === "instant"
+      ? "instant"
+      : timing.route === "slow"
+        ? (timing.escalationReason ? `slow:${timing.escalationReason}` : "slow")
+        : timing.route === "fast"
+          ? "fast"
+          : "planner";
+    const parts = [routeLabel, `obs=${Math.round(timing.observeMs)}ms`];
     if (timing.firstTokenMs !== undefined) parts.push(`ttft=${Math.round(timing.firstTokenMs)}ms`);
     if (timing.execMs !== undefined) parts.push(`act=${Math.round(timing.execMs)}ms`);
     if (timing.readbackMs !== undefined) parts.push(`verify=${Math.round(timing.readbackMs)}ms`);

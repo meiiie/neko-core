@@ -561,10 +561,13 @@ export class WindowsLiveComputer implements LiveCapturePort, LiveExecutorPort {
       frameChanged: false,
     };
     let imageDataUrl: string | undefined;
+    let historyThumbnailDataUrl: string | undefined;
 
     // Private App mode stays UIA-only to prevent overlapping desktop windows from leaking into screenshots.
     if (options.includeImage && !priv) {
-      const capturePath = join(tmpdir(), `neko_live_${process.pid}_${frameId}_${Date.now()}.jpg`);
+      const stamp = `${process.pid}_${frameId}_${Date.now()}`;
+      const capturePath = join(tmpdir(), `neko_live_${stamp}.jpg`);
+      const thumbPath = join(tmpdir(), `neko_live_${stamp}_thumb.jpg`);
       try {
         const shotResp = await this.host.request(
           {
@@ -572,6 +575,8 @@ export class WindowsLiveComputer implements LiveCapturePort, LiveExecutorPort {
             capturePath,
             width: 1280,
             jpegQuality: 75,
+            thumbPath,
+            thumbWidth: 512,
             inputPolicy: "background",
           },
           15_000,
@@ -585,9 +590,16 @@ export class WindowsLiveComputer implements LiveCapturePort, LiveExecutorPort {
               imageDataUrl = `data:image/jpeg;base64,${bytes.toString("base64")}`;
             }
           }
+          if (existsSync(thumbPath)) {
+            const tBytes = readFileSync(thumbPath);
+            if (tBytes.length > 0 && tBytes.length <= 150_000) {
+              historyThumbnailDataUrl = `data:image/jpeg;base64,${tBytes.toString("base64")}`;
+            }
+          }
         }
       } finally {
         try { rmSync(capturePath, { force: true }); } catch {}
+        try { rmSync(thumbPath, { force: true }); } catch {}
       }
     }
 
@@ -610,6 +622,7 @@ export class WindowsLiveComputer implements LiveCapturePort, LiveExecutorPort {
       elements,
       readableSummary: readableSummary || undefined,
       imageDataUrl,
+      historyThumbnailDataUrl,
       frameChanged: imageDataUrl ? meta.frameChanged : false,
     };
   }

@@ -6,6 +6,7 @@
 import { join } from "node:path";
 
 import type { LiveMode } from "../core/live-dsl.ts";
+import { resolveLiveEffortPair } from "../core/live-dual-route.ts";
 import { LiveSessionEngine, type LiveModeChangeResult, type LiveTurnOutcome } from "../core/live-session.ts";
 import type { Provider } from "../core/ports.ts";
 import { BrowserVoiceSession } from "./browser-voice.ts";
@@ -85,6 +86,7 @@ export class NekoLiveRuntime {
       this.companion = new TerminalLiveCompanion(this.log);
     }
 
+    const effortPair = resolveLiveEffortPair(cfg.effort);
     this.engine = new LiveSessionEngine({
       provider: this.provider,
       capture: this.computer,
@@ -96,7 +98,8 @@ export class NekoLiveRuntime {
       providerLabel: `${cfg.provider}/${cfg.model || "default"}`,
       hasVision: cfg.vision,
       language: this.voiceLang === "en-US" ? "en" : "vi",
-      reasoningEffort: "low",
+      fastReasoningEffort: effortPair.fastEffort,
+      slowReasoningEffort: effortPair.slowEffort,
       preConsented: options.preConsented,
     });
   }

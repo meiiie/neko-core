@@ -757,9 +757,10 @@ public static class NekoPrivacyMask {
   $script:captureReady = $true
 }
 
-function Invoke-Capture([string]$path, [int]$width = 768, [int]$jpegQuality = 75) {
+function Invoke-Capture([string]$path, [int]$width = 768, [int]$jpegQuality = 75, [string]$thumbPath = '', [int]$thumbWidth = 512) {
   if (-not $path -or $path.Length -gt 4096) { throw 'invalid capture path' }
   if ($width -lt 160 -or $width -gt 2048) { throw 'capture width must be 160..2048' }
+  if ($thumbPath -and $thumbPath.Length -gt 4096) { throw 'invalid thumb path' }
   Initialize-Capture
   $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
   if ($bounds.Width -le 0 -or $bounds.Height -le 0) { throw 'virtual desktop has invalid bounds' }
@@ -784,6 +785,19 @@ function Invoke-Capture([string]$path, [int]$width = 768, [int]$jpegQuality = 75
       $small.Save($path, [System.Drawing.Imaging.ImageFormat]::Jpeg)
     } else {
       $small.Save($path,[System.Drawing.Imaging.ImageFormat]::Gif)
+    }
+    if ($thumbPath) {
+      $tw = [Math]::Min([Math]::Max($thumbWidth, 160), [Math]::Min(1024, $targetW))
+      $th = [Math]::Max(1, [int][Math]::Round($height * $tw / $targetW))
+      $thumb = New-Object System.Drawing.Bitmap $tw,$th
+      try {
+        $tg = [System.Drawing.Graphics]::FromImage($thumb)
+        try {
+          $tg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+          $tg.DrawImage($small,0,0,$tw,$th)
+        } finally { $tg.Dispose() }
+        $thumb.Save($thumbPath, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+      } finally { $thumb.Dispose() }
     }
     $roundedScale = [Math]::Round($scale,4).ToString([Globalization.CultureInfo]::InvariantCulture)
     return "saved $path  view=${targetW}x${height}  screen=$($bounds.Width)x$($bounds.Height)  origin=$($bounds.Left),$($bounds.Top)  scale=$roundedScale  capture=gdi  $delta"
@@ -921,7 +935,9 @@ function Invoke-UiaRequest($request) {
   if ($action -eq 'screenshot') {
     $width = if ($request.width) { [int]$request.width } else { 768 }
     $jpegQuality = if ($null -ne $request.jpegQuality) { [int]$request.jpegQuality } else { 75 }
-    return Invoke-Capture ([string]$request.capturePath) $width $jpegQuality
+    $thumbPath = if ($request.thumbPath) { [string]$request.thumbPath } else { '' }
+    $thumbWidth = if ($request.thumbWidth) { [int]$request.thumbWidth } else { 512 }
+    return Invoke-Capture ([string]$request.capturePath) $width $jpegQuality $thumbPath $thumbWidth
   }
   $inputActions = @('click', 'stroke', 'type', 'key', 'scroll')
   if ($request.targetHwnd -or ($request.strictWindowMatch -eq $true -and $request.window)) {
